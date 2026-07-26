@@ -115,8 +115,13 @@ def draw_row(ax, y_center: float, x_grid: np.ndarray,
 
 
 def flat_path(cyc: str, fl: str, inst: str) -> str:
-    return str(DATA_DIR / f"Time_series_data_Cuba_{cyc}_{fl}_"
-                          f"{inst}_2023_136.0_MW_low_cost.h5")
+    # v0.5.2 stores each combo in its own subdirectory. Fall back to the
+    # flat layout for backward compatibility with older runs.
+    stem = f"Cuba_{cyc}_{fl}_{inst}_2023_136.0_MW_low_cost"
+    sub = DATA_DIR / stem / f"Time_series_data_{stem}.h5"
+    if sub.exists():
+        return str(sub)
+    return str(DATA_DIR / f"Time_series_data_{stem}.h5")
 
 
 def main() -> None:

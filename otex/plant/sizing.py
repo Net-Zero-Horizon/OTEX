@@ -25,19 +25,33 @@ def ammonia_pump_sizing(p_evap,p_cond,enthalpies,inputs):
     return m_NH3,p_pump_NH3
 
 def evaporator_sizing(T_WW_in,del_T_WW,T_evap,m_NH3,enthalpies,inputs):
-    
+
     del_T_log_evap = ((T_WW_in-T_evap) - ((T_WW_in-del_T_WW)-T_evap))/np.log((T_WW_in-T_evap)/((T_WW_in-del_T_WW)-T_evap))
-    
-    Q_evap = m_NH3*(enthalpies['h_3']-enthalpies['h_2'])
+
+    # Kalina cycles: the evaporator only supplies the basic-solution
+    # enthalpy rise between the recuperator exit (``h_evap_in``) and the
+    # separator inlet (``h_evap_out``). Using ``h_3 - h_2`` here — the
+    # legacy Rankine expression — silently over-counts the recuperator
+    # preheat as part of the evaporator duty, oversizes the seawater
+    # circuit, and (as a side-effect) makes the sizing insensitive to the
+    # separator split ratio ``f``. The basic-solution mass flow is the
+    # rich-vapor turbine flow divided by ``f``.
+    if enthalpies.get('cycle_type') == 'kalina' and 'h_evap_in' in enthalpies:
+        f = enthalpies.get('split_ratio', 0.30)
+        m_basic = m_NH3 / max(f, 1e-6)
+        Q_evap = m_basic * (enthalpies['h_evap_out'] - enthalpies['h_evap_in'])
+    else:
+        Q_evap = m_NH3 * (enthalpies['h_3'] - enthalpies['h_2'])
+
     m_WW = Q_evap/(inputs['cp_water']*del_T_WW)
     A_evap = Q_evap/(inputs['U_evap']*del_T_log_evap)
-    
+
     evaporator = {
         'm_WW': m_WW,
         'A_evap': A_evap,
         'Q_evap': Q_evap
         }
-   
+
     return evaporator
 
 def condenser_sizing(T_CW_in,del_T_CW,T_cond,m_NH3,enthalpies,inputs):
@@ -140,7 +154,29 @@ def seawater_pipe_sizing(T_in,m_water,rho,length,inputs):
         print(f"    WARNING: Outer loop max iterations reached. Setting infeasible designs to NaN.")
         p_drop[p_drop >= max_p] = np.nan
        
-    p_pump = m_water/rho*p_drop/inputs['eff_hyd']/inputs['eff_el']
+    # SW-pump efficiency comes as two aliases from
+    # :class:`otex.config.OTEXConfig.to_dict`: the legacy terse form
+    # (``eff_hyd``/``eff_el``) and the descriptive
+    # (``eff_sw_pump_hyd``/``eff_sw_pump_el``). Both are read here to
+    # honour whichever the caller overrode; if they diverge we assume the
+    # descriptive form is the user's edit and issue a warning so silent
+    # bugs (e.g. overriding only one alias in a benchmark script) surface.
+    eff_hyd_legacy = inputs.get('eff_hyd')
+    eff_el_legacy = inputs.get('eff_el')
+    eff_hyd_desc = inputs.get('eff_sw_pump_hyd', eff_hyd_legacy)
+    eff_el_desc = inputs.get('eff_sw_pump_el', eff_el_legacy)
+    if (eff_hyd_legacy is not None and eff_hyd_desc != eff_hyd_legacy) or \
+       (eff_el_legacy is not None and eff_el_desc != eff_el_legacy):
+        import warnings
+        warnings.warn(
+            f"SW-pump efficiency aliases diverge: eff_hyd={eff_hyd_legacy}, "
+            f"eff_sw_pump_hyd={eff_hyd_desc}; eff_el={eff_el_legacy}, "
+            f"eff_sw_pump_el={eff_el_desc}. Using the descriptive form.",
+            stacklevel=2,
+        )
+    eff_hyd_val = eff_hyd_desc if eff_hyd_desc is not None else eff_hyd_legacy
+    eff_el_val = eff_el_desc if eff_el_desc is not None else eff_el_legacy
+    p_pump = m_water/rho*p_drop/eff_hyd_val/eff_el_val
     
     pipes = {
         'd_pipes': d_pipes,

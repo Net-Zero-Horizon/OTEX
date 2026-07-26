@@ -87,7 +87,12 @@ def parse_config(fn: str) -> tuple[str, str, str] | None:
 
 def load_records() -> pd.DataFrame:
     rows = []
-    for f in sorted(glob.glob(str(DATA_DIR / 'Time_series_data_Cuba_*.h5'))):
+    # v0.5.2 writes each combo to its own subdir; also cover the legacy flat layout.
+    globs = (
+        sorted(glob.glob(str(DATA_DIR / 'Cuba_*' / 'Time_series_data_Cuba_*.h5')))
+        + sorted(glob.glob(str(DATA_DIR / 'Time_series_data_Cuba_*.h5')))
+    )
+    for f in globs:
         conf = parse_config(os.path.basename(f))
         if conf is None:
             continue

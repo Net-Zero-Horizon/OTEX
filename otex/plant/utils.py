@@ -85,6 +85,16 @@ def saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inpu
     # not the NH3 polynomial. Otherwise p_evap is the pressure where pure NH3
     # boils at T_evap, but the basic NH3-H2O solution at the same temperature
     # has a higher bubble point — the cycle then runs at non-physical states.
+    #
+    # Two overrides let mixture cycles decouple pressures from the basic-
+    # solution bubble curve (default). These are the degrees of freedom that
+    # sophisticated Kalina designs use to escape the p_cond = P_sat(T_cond,
+    # x_basic) trap — either by absorber sub-cooling / staged absorption
+    # (letting p_cond fall below bubble) or by pre-superheating the rich
+    # vapor (letting p_evap rise above bubble). Set via inputs:
+    #   inputs['p_evap_design'] : bar, override for evaporator pressure
+    #   inputs['p_cond_design'] : bar, override for condenser pressure
+    # Either may be scalar or array (broadcast against T_evap/T_cond).
     cycle = inputs.get('thermodynamic_cycle')
     if cycle is not None and hasattr(cycle, 'mixture') and hasattr(cycle, 'x_basic'):
         mixture = cycle.mixture
@@ -105,6 +115,23 @@ def saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inpu
         if np.isscalar(T_evap):
             p_evap = float(p_evap)
             p_cond = float(p_cond)
+        # Apply user overrides if provided. Callers must ensure physical
+        # feasibility (p_cond too low → absorber cannot condense; p_evap too
+        # high → separator won't fill), the calculation itself does not
+        # enforce a hard bound — infeasible designs surface as NaN P_net in
+        # the sizing loop and are naturally rejected by any optimizer.
+        p_evap_ovr = inputs.get('p_evap_design')
+        p_cond_ovr = inputs.get('p_cond_design')
+        if p_evap_ovr is not None:
+            p_evap = np.broadcast_to(np.asarray(p_evap_ovr, dtype=float),
+                                     np.shape(p_evap)).copy()
+            if np.isscalar(T_evap):
+                p_evap = float(np.asarray(p_evap).ravel()[0])
+        if p_cond_ovr is not None:
+            p_cond = np.broadcast_to(np.asarray(p_cond_ovr, dtype=float),
+                                     np.shape(p_cond)).copy()
+            if np.isscalar(T_cond):
+                p_cond = float(np.asarray(p_cond).ravel()[0])
     elif 'working_fluid' in inputs and inputs['working_fluid'] is not None:
         working_fluid = inputs['working_fluid']
         p_evap = working_fluid.saturation_pressure(T_evap)
