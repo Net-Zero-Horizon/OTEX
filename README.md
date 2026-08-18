@@ -329,7 +329,7 @@ All existing code that uses `cost_level='low_cost'` or `cost_level='high_cost'` 
 
 ## Acknowledgments
 
-OTEX builds upon [pyOTEC](https://github.com/JKALanger/pyOTEC) by Langer et al. For the original methodology, see:
+OTEX builds upon [pyOTEC](https://github.com/JKALanger/pyOTEC) by Langer et al. See:
 
 > Langer, J., Blok, K. *The global techno-economic potential of floating, closed-cycle ocean thermal energy conversion.* J. Ocean Eng. Mar. Energy (2023). https://doi.org/10.1007/s40722-023-00301-1
 
@@ -337,8 +337,9 @@ OTEX builds upon [pyOTEC](https://github.com/JKALanger/pyOTEC) by Langer et al. 
 
 If you use OTEX in your research, please cite:
 
+> Soto Calvo M.,Lee HS and Williams Z. OTEX: An open-source software for ocean thermal energy conversion modeling. SoftwareX. 35: 102948. https://doi.org/10.1016/j.softx.2026.102948
 
-- Soto Calvo M, and Lee HS., 2025. Ocean Thermal Energy Conversion (OTEC) Potential in Central American and Caribbean Regions: A Multicriteria Analysis for Optimal Sites. Applied Energy. 394: 126182. https://doi.org/10.1016/j.apenergy.2025.126182
+> Soto Calvo M, and Lee HS., 2025. Ocean Thermal Energy Conversion (OTEC) Potential in Central American and Caribbean Regions: A Multicriteria Analysis for Optimal Sites. Applied Energy. 394: 126182. https://doi.org/10.1016/j.apenergy.2025.126182
 
 ## Contributing
 
