@@ -15,6 +15,9 @@
   <a href="https://otex.readthedocs.io">
     <img src="https://readthedocs.org/projects/otex/badge/?version=latest" alt="Documentation">
   </a>
+  <a href="https://doi.org/10.1016/j.softx.2026.102948">
+    <img src="https://img.shields.io/badge/SoftwareX-10.1016%2Fj.softx.2026.102948-orange.svg" alt="SoftwareX Paper">
+  </a>
   <a href="https://doi.org/10.5281/zenodo.18428742">
     <img src="https://zenodo.org/badge/1145581288.svg" alt="DOI">
   </a>
@@ -64,11 +67,11 @@ OTEX enables researchers and engineers to:
 ### Thermodynamic Cycles
 | Cycle | Description | Status |
 |-------|-------------|--------|
-| Rankine Closed | Ammonia/organic fluid closed loop | ✅ Stable |
-| Rankine Open | Flash evaporation of seawater | ✅ Stable |
-| Rankine Hybrid | Combined closed/open cycle | ✅ Stable |
-| Kalina | Ammonia-water mixture | ✅ Stable |
-| Uehara | Advanced ammonia-water cycle | ✅ Stable |
+| Rankine Closed | Ammonia/organic fluid closed loop | Stable |
+| Rankine Open | Flash evaporation of seawater | Stable |
+| Rankine Hybrid | Combined closed/open cycle | Stable |
+| Kalina | Ammonia-water mixture | Stable |
+| Uehara | Advanced ammonia-water cycle | Stable |
 
 ### Working Fluids
 - **Ammonia** (NH₃) - Default, polynomial or CoolProp
