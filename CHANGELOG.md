@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Quickstart reported net power = 0 and parasitic load = gross power.**
+  The transmission-efficiency default in ``Efficiencies.transmission``
+  was a ``0.0`` placeholder, and ``otec_sizing`` multiplies the net power
+  by ``inputs['eff_trans']``. Any plant sized before ``eff_trans`` was
+  assigned (as ``01_quickstart.ipynb`` and the quickstart tutorial did)
+  got ``p_net_nom = 0``, ``eff_net_nom = 0`` and an infinite LCOE. The
+  default is now ``1.0`` (net power at the plant terminals). Regional,
+  uncertainty, sensitivity and optimisation runs are unaffected: they
+  always overwrite ``eff_trans`` per site before sizing.
+- **Single-site sizing returned a mix of floats and arrays with CoolProp
+  fluids**, so ``plant['m_WW_nom'][0]`` raised ``TypeError`` for
+  ``rankine_closed`` / ``rankine_hybrid``. ``CoolPropFluid`` collapsed
+  any one-element array to a Python float; its property methods now
+  return an array of the input's shape. True scalars still return a
+  float and multi-site results are numerically identical.
+- **``capex_opex_lcoe`` returned ``pump_CAPEX`` and ``pipes_CAPEX`` as
+  arrays** while every other component was a float when called with 1-D
+  inputs, breaking ``f"{costs['pump_CAPEX']:,.1f}"``. Both now follow
+  the other components. Output for the 2-D ``dist_shore`` shapes used by
+  regional and optimisation runs is unchanged.
+- **``capex_opex_lcoe`` reported only the first site in its component
+  dict** when called with 1-D inputs for several sites: every entry was
+  indexed with ``[0]``, which is only right for the ``(1, n_sites)``
+  arrays of regional runs. A 1-D multi-site call now returns one value
+  per site for every entry; a single site still returns floats.
+- **``otex.__version__`` was stuck at ``0.3.1``** (and ``release`` in
+  ``docs/conf.py`` at ``0.1.1``) while the package went on to 0.5.3, so
+  bug reports and the metadata stamped into exported uncertainty results
+  carried the wrong version. Both now read the installed distribution
+  metadata, falling back to ``pyproject.toml`` in an uninstalled source
+  tree; ``pyproject.toml`` is the only place a release needs to bump.
+- **``otec_sizing`` failed on 2-D temperature arrays.** Kalina and Uehara
+  raised ``TypeError`` for a ``(1, 1)`` input (NH3-H2O mixing entropy left
+  a size-1 composition unmasked), and every cycle raised ``IndexError`` or
+  a broadcast error for ``(1, n)`` / ``(m, n)`` inputs once a second pipe
+  pair was needed (``seawater_pipe_sizing`` built flat work arrays). 2-D
+  inputs now give the same plants as their 1-D ravel, in the input shape.
+  1-D results are bit-for-bit unchanged.
+
+### Changed
+- ``01_quickstart.ipynb``, ``docs/tutorials/quickstart.md`` and the
+  ``docs/index.md`` example now set ``dist_shore`` / ``eff_trans`` before
+  sizing; the tutorial shows real output; the index example passes
+  arrays and a distance to shore so it runs as written.
+
 ## [0.5.3] - 2026-07-26
 
 ### Fixed

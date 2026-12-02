@@ -126,6 +126,40 @@ class TestAmmoniaProperties:
         assert 1000 < L < 1400
 
 
+@pytest.mark.requires_coolprop
+class TestCoolPropInputShape:
+    """CoolProp-backed properties keep the shape of their input."""
+
+    @pytest.fixture
+    def ammonia(self):
+        pytest.importorskip('CoolProp')
+        return get_working_fluid('ammonia', use_coolprop=True)
+
+    PROPERTIES = [
+        ('saturation_pressure', 'T', 20.0),
+        ('saturation_temperature', 'p', 8.0),
+        ('enthalpy_liquid', 'T', 20.0),
+        ('enthalpy_vapor', 'p', 8.0),
+        ('entropy_liquid', 'T', 20.0),
+        ('entropy_vapor', 'p', 8.0),
+        ('density_liquid', 'T', 20.0),
+    ]
+
+    @pytest.mark.parametrize('method,arg,value', PROPERTIES)
+    @pytest.mark.parametrize('shape', [(1,), (1, 1), (3,)])
+    def test_array_in_array_out(self, ammonia, method, arg, value, shape):
+        """A one-element array must not collapse to a Python float."""
+        result = getattr(ammonia, method)(**{arg: np.full(shape, value)})
+        assert np.shape(result) == shape
+        scalar = getattr(ammonia, method)(**{arg: value})
+        assert np.allclose(result, scalar)
+
+    @pytest.mark.parametrize('method,arg,value', PROPERTIES)
+    def test_scalar_in_scalar_out(self, ammonia, method, arg, value):
+        """True scalars still return a plain float."""
+        assert np.ndim(getattr(ammonia, method)(**{arg: value})) == 0
+
+
 class TestFluidPhysicalConsistency:
     """Tests for physical consistency of fluid properties."""
 

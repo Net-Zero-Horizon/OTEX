@@ -224,6 +224,72 @@ class TestLCOECalculation:
         assert econ_high_dr.crf > econ_low_dr.crf
 
 
+class TestQuickstartWorkflow:
+    """The configure -> size -> cost path shown in the quickstart docs."""
+
+    @staticmethod
+    def _run(dist_shore, eff_trans):
+        from otex.plant.sizing import otec_sizing
+        from otex.economics.costs import capex_opex_lcoe
+        inputs = parameters_and_constants(p_gross=-50000, cost_level='low_cost')
+        inputs['dist_shore'] = dist_shore
+        inputs['eff_trans'] = eff_trans
+        plant = otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0,
+                            inputs, 'low_cost')
+        return capex_opex_lcoe(plant, inputs, 'low_cost')
+
+    def test_single_site_costs_are_finite_scalars(self):
+        """Every component formats with ``:,.1f`` and LCOE is finite.
+
+        Regression: ``pump_CAPEX`` / ``pipes_CAPEX`` came back as 1-element
+        arrays while the other components were floats.
+        """
+        costs, capex, opex, lcoe = self._run(np.array([20.0]), 0.977)
+
+        components = {k: v for k, v in costs.items() if k != 'installation_type'}
+        assert [k for k, v in components.items() if np.ndim(v) != 0] == []
+        for value in components.values():
+            f"{value:,.1f}"
+        assert np.isfinite(lcoe[0]) and lcoe[0] > 0
+
+        parts = sum(v for k, v in components.items() if k.endswith('_CAPEX'))
+        assert parts == pytest.approx(capex[0])
+
+    def test_multi_site_1d_costs_cover_every_site(self):
+        """1-D inputs with several sites return one value per site.
+
+        Regression: the dict took ``[0]`` of every component, so a 1-D
+        three-site call reported the first site's costs only.
+        """
+        from otex.plant.sizing import otec_sizing
+        from otex.economics.costs import capex_opex_lcoe
+        inputs = parameters_and_constants(p_gross=-50000, cost_level='low_cost')
+        inputs['dist_shore'] = np.array([20.0, 40.0, 60.0])
+        inputs['eff_trans'] = np.array([0.977, 0.974, 0.959])
+        plant = otec_sizing(np.array([28.0, 27.0, 29.0]),
+                            np.array([5.0, 5.0, 4.5]), 3.0, 3.0,
+                            inputs, 'low_cost')
+        costs, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, 'low_cost')
+
+        components = {k: v for k, v in costs.items() if k != 'installation_type'}
+        assert {np.shape(v) for v in components.values()} == {(3,)}
+        np.testing.assert_allclose(costs['LCOE'], lcoe)
+        np.testing.assert_allclose(costs['OPEX'], opex)
+        parts = sum(v for k, v in components.items() if k.endswith('_CAPEX'))
+        np.testing.assert_allclose(parts, capex)
+        # Cable cost follows distance, so the three sites must differ.
+        assert len(set(np.round(costs['cable_CAPEX']))) == 3
+
+    def test_regional_shapes_keep_per_site_vectors(self):
+        """2-D ``dist_shore`` (1, n_sites) still yields (n_sites,) entries."""
+        costs, capex, _, _ = self._run(np.array([[20.0]]), np.array([[0.977]]))
+
+        assert np.shape(capex) == (1, 1)
+        assert np.shape(costs['pump_CAPEX']) == (1,)
+        assert np.shape(costs['pipes_CAPEX']) == (1,)
+        assert np.shape(costs['turbine_CAPEX']) == (1,)
+
+
 class TestTimeSeriesAggregation:
     """Tests for the per-year aggregation helpers used by NPV economics."""
 

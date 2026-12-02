@@ -94,8 +94,13 @@ class Efficiencies:
     sw_pump_hydraulic: float = 0.80     # Hydraulic efficiency
     sw_pump_electrical: float = 0.95    # Electrical efficiency
 
-    # Transmission (set dynamically based on distance)
-    transmission: float = 0.0           # Placeholder, updated during analysis
+    # Transmission. 1.0 = net power at the plant terminals (no export
+    # loss). Regional pipelines overwrite ``inputs['eff_trans']`` per site
+    # from the distance to shore; standalone callers who want delivered
+    # power must set it BEFORE calling ``otec_sizing``, which bakes it
+    # into ``p_net_nom``. The old 0.0 placeholder zeroed the net power of
+    # any plant sized without that step.
+    transmission: float = 1.0
 
     # Rankine Hybrid (Open-Closed): design-time power uplift attributed to
     # the secondary flash-steam turbine. Applied only when the cycle is

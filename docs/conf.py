@@ -12,7 +12,9 @@ sys.path.insert(0, os.path.abspath('..'))
 project = 'OTEX'
 copyright = '2024, Manuel Soto-Calvo'
 author = 'Manuel Soto-Calvo'
-release = '0.1.1'
+
+# Taken from the package so the docs cannot drift from pyproject.toml.
+from otex import __version__ as release  # noqa: E402
 
 # -- General configuration ---------------------------------------------------
 

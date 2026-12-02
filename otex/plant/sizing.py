@@ -85,8 +85,14 @@ def seawater_pipe_sizing(T_in,m_water,rho,length,inputs):
     max_d, \
     max_p = inputs['pipe_properties']
     
-    u_pipes = np.ones(np.size(T_in),dtype=np.float64)*u_pipes
-    p_drop = np.ones(np.size(T_in),dtype=np.float64)*pressure_drop_nom
+    # Work arrays take the shape of the inputs. They used to be flat
+    # (sized with np.size), which only matched 1-D inputs: 2-D temperatures
+    # raised IndexError / broadcast errors as soon as a second pipe pair
+    # was needed.
+    shape = np.broadcast_shapes(np.shape(T_in), np.shape(m_water))
+
+    u_pipes = np.ones(shape,dtype=np.float64)*u_pipes
+    p_drop = np.ones(shape,dtype=np.float64)*pressure_drop_nom
 
     # Add safety measures to prevent infinite loops
     max_iterations_outer = 200  # Maximum iterations for pressure drop loop
@@ -117,11 +123,11 @@ def seawater_pipe_sizing(T_in,m_water,rho,length,inputs):
         # Therefore, we don't count the individual inlet and outlet pipes, but the pipe pairs. Once we have the required pairs,
         # we multiply the pairs with 2 to obtain the number of actual pipes needed.
 
-        pipe_pairs = np.zeros(np.size(T_in),dtype=np.float64)
-        num_pipes = np.zeros(np.size(T_in),dtype=np.float64)  # Initialize num_pipes
-        m_pipes = np.zeros(np.size(T_in),dtype=np.float64)  # Initialize m_pipes
+        pipe_pairs = np.zeros(shape,dtype=np.float64)
+        num_pipes = np.zeros(shape,dtype=np.float64)  # Initialize num_pipes
+        m_pipes = np.zeros(shape,dtype=np.float64)  # Initialize m_pipes
 
-        d_pipes = np.ones(np.size(T_in),dtype=np.float64)*(max_d+0.1)
+        d_pipes = np.ones(shape,dtype=np.float64)*(max_d+0.1)
         thickness = d_pipes/SDR_ratio
 
         # Add safety measure for inner loop

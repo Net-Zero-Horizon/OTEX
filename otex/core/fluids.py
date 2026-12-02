@@ -16,6 +16,8 @@ Can use either:
 @author: OTEX Development Team
 """
 
+import functools
+
 import numpy as np
 from abc import ABC, abstractmethod
 
@@ -194,6 +196,26 @@ class WorkingFluid(ABC):
         return (s - s_f) / (s_g - s_f)
 
 
+def _preserve_input_shape(method):
+    """Return size-1 *array* inputs as arrays of the same shape.
+
+    ``CoolPropFluid._vectorize_coolprop`` hands back a Python float whenever
+    both of its inputs hold a single value, so a one-site array such as
+    ``np.array([28.0])`` used to come back as a float while ``np.array([28.0,
+    27.0])`` came back as an array. Downstream, ``otec_sizing`` then returned
+    a mix of floats and arrays for a single site and ``plant['m_WW_nom'][0]``
+    raised ``TypeError``. True scalars still return a float.
+    """
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        result = method(self, *args, **kwargs)
+        ref = next((a for a in (*args, *kwargs.values()) if a is not None), None)
+        if ref is not None and np.ndim(ref) > 0 and np.ndim(result) == 0:
+            return np.full(np.shape(ref), result, dtype=np.float64)
+        return result
+    return wrapper
+
+
 class CoolPropFluid(WorkingFluid):
     """
     Working fluid using CoolProp library for accurate properties
@@ -279,6 +301,7 @@ class CoolPropFluid(WorkingFluid):
         )
         return np.asarray(result).reshape(original_shape)
 
+    @_preserve_input_shape
     def saturation_pressure(self, T):
         """Temperature in Celsius, returns pressure in bar"""
         T_arr = np.atleast_1d(T)
@@ -297,6 +320,7 @@ class CoolPropFluid(WorkingFluid):
 
         return p_Pa / 1e5  # Convert Pa to bar
 
+    @_preserve_input_shape
     def saturation_temperature(self, p):
         """Pressure in bar, returns temperature in Celsius"""
         p_arr = np.atleast_1d(p)
@@ -315,6 +339,7 @@ class CoolPropFluid(WorkingFluid):
 
         return T_K - 273.15
 
+    @_preserve_input_shape
     def enthalpy_liquid(self, T=None, p=None):
         """Returns enthalpy in kJ/kg"""
         if T is not None:
@@ -343,6 +368,7 @@ class CoolPropFluid(WorkingFluid):
             raise ValueError("Must provide either T or p")
         return h_J / 1000  # Convert J/kg to kJ/kg
 
+    @_preserve_input_shape
     def enthalpy_vapor(self, T=None, p=None):
         """Returns enthalpy in kJ/kg"""
         if T is not None:
@@ -371,6 +397,7 @@ class CoolPropFluid(WorkingFluid):
             raise ValueError("Must provide either T or p")
         return h_J / 1000  # Convert J/kg to kJ/kg
 
+    @_preserve_input_shape
     def entropy_liquid(self, T=None, p=None):
         """Returns entropy in kJ/kgK"""
         if T is not None:
@@ -399,6 +426,7 @@ class CoolPropFluid(WorkingFluid):
             raise ValueError("Must provide either T or p")
         return s_J / 1000  # Convert J/kgK to kJ/kgK
 
+    @_preserve_input_shape
     def entropy_vapor(self, T=None, p=None):
         """Returns entropy in kJ/kgK"""
         if T is not None:
@@ -427,6 +455,7 @@ class CoolPropFluid(WorkingFluid):
             raise ValueError("Must provide either T or p")
         return s_J / 1000  # Convert J/kgK to kJ/kgK
 
+    @_preserve_input_shape
     def density_liquid(self, T=None, p=None):
         """Returns density in kg/m3"""
         if T is not None:

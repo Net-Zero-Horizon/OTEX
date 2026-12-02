@@ -165,7 +165,9 @@ class AmmoniaWaterMixture:
 
         if np.any(mask_valid):
             x_mol_v = x_mol_arr[mask_valid]
-            x_v = x_arr[mask_valid] if x_arr.size > 1 else x_arr
+            # x_arr always has mask_valid's shape; leaving a (1, 1) input
+            # unmasked made the assignment below fail for 2-D single-site runs.
+            x_v = x_arr[mask_valid]
 
             s_mix_v = -self.R * (x_mol_v * np.log(x_mol_v) + (1 - x_mol_v) * np.log(1 - x_mol_v))
             # Convert J/mol·K to kJ/kg·K
@@ -211,7 +213,9 @@ class AmmoniaWaterMixture:
 
         if np.any(mask_valid):
             y_mol_v = y_mol_arr[mask_valid]
-            y_v = y_arr[mask_valid] if y_arr.size > 1 else y_arr
+            # y_arr always has mask_valid's shape; leaving a (1, 1) input
+            # unmasked made the assignment below fail for 2-D single-site runs.
+            y_v = y_arr[mask_valid]
 
             s_mix_v = -self.R * (y_mol_v * np.log(y_mol_v) + (1 - y_mol_v) * np.log(1 - y_mol_v))
             M_avg = y_v * self.M_NH3 + (1 - y_v) * self.M_H2O

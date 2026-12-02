@@ -34,6 +34,97 @@ class TestPlantSizing:
         from otex.plant import sizing
         assert sizing is not None
 
+    @staticmethod
+    def _size(inputs):
+        from otex.plant.sizing import otec_sizing
+        return otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0,
+                           inputs, 'low_cost')
+
+    @pytest.mark.parametrize('p_gross', [-50000, -100000])
+    def test_default_inputs_give_nonzero_net_power(self, p_gross):
+        """Sizing straight from parameters_and_constants() must not zero p_net.
+
+        Regression: the transmission-efficiency placeholder used to be 0.0,
+        so a plant sized before ``eff_trans`` was assigned reported
+        net power = 0 and parasitic load = gross power.
+        """
+        from otex.config import parameters_and_constants
+        inputs = parameters_and_constants(p_gross=p_gross)
+        plant = self._size(inputs)
+
+        gross_el = -p_gross * inputs['eff_turb_el'] * inputs['eff_turb_mech']
+        expected = gross_el - plant['p_pump_total_nom'][0]
+        assert -plant['p_net_nom'][0] == pytest.approx(expected)
+        assert 0 < -plant['p_net_nom'][0] < -p_gross
+        assert plant['eff_net_nom'][0] > 0
+
+    def test_net_power_scales_with_transmission_efficiency(self):
+        """eff_trans set before sizing scales p_net and nothing else."""
+        from otex.config import parameters_and_constants
+        inputs = parameters_and_constants(p_gross=-50000)
+        at_plant = self._size(inputs)
+
+        inputs['eff_trans'] = 0.9
+        delivered = self._size(inputs)
+
+        assert delivered['p_net_nom'][0] == pytest.approx(
+            0.9 * at_plant['p_net_nom'][0])
+        assert delivered['p_pump_total_nom'][0] == pytest.approx(
+            at_plant['p_pump_total_nom'][0])
+
+    @pytest.mark.parametrize(
+        'cycle_type', ['rankine_closed', 'rankine_hybrid', 'rankine_open'])
+    def test_single_site_outputs_are_arrays(self, cycle_type):
+        """Every per-site output of a one-site sizing is indexable with [0].
+
+        Regression: with CoolProp fluids a size-1 temperature array came
+        back as a Python float, so ``plant['m_WW_nom'][0]`` raised
+        ``TypeError`` in the quickstart notebook.
+        """
+        from otex.config import parameters_and_constants
+        inputs = parameters_and_constants(p_gross=-50000, cycle_type=cycle_type)
+        plant = self._size(inputs)
+
+        passthrough = {'del_T_WW', 'del_T_CW'}  # returned exactly as given
+        scalars = [k for k, v in plant.items()
+                   if k not in passthrough and np.ndim(v) == 0]
+        assert scalars == []
+        assert plant['m_WW_nom'][0] > 0
+        assert plant['m_CW_nom'][0] > 0
+
+    @pytest.mark.parametrize('cycle_type', [
+        'rankine_closed', 'rankine_hybrid', 'rankine_open', 'kalina', 'uehara'])
+    @pytest.mark.parametrize('shape', [(1, 1), (1, 3), (2, 3)])
+    def test_2d_inputs_match_1d(self, cycle_type, shape):
+        """2-D temperature arrays size the same plants as their 1-D ravel.
+
+        Regression: Kalina / Uehara raised ``TypeError`` for a (1, 1) input
+        and the closed Rankine cycles raised ``IndexError`` for (1, n),
+        because the mixture entropy and the seawater-pipe sizing assumed
+        flat arrays.
+        """
+        from otex.config import parameters_and_constants
+        from otex.plant.sizing import otec_sizing
+
+        n = shape[0] * shape[1]
+        T_WW = np.array([28.0, 27.0, 29.0, 28.5, 26.0, 30.0])[:n]
+        T_CW = np.array([5.0, 5.0, 4.5, 5.5, 4.0, 6.0])[:n]
+
+        def size(T_warm, T_cold):
+            inputs = parameters_and_constants(p_gross=-50000,
+                                              cycle_type=cycle_type)
+            return otec_sizing(T_warm, T_cold, 3.0, 3.0, inputs, 'low_cost')
+
+        flat = size(T_WW.copy(), T_CW.copy())
+        grid = size(T_WW.reshape(shape).copy(), T_CW.reshape(shape).copy())
+
+        for key, value in grid.items():
+            if key in ('del_T_WW', 'del_T_CW'):
+                continue
+            assert np.shape(value) == shape, key
+            np.testing.assert_allclose(np.ravel(value), np.ravel(flat[key]),
+                                       rtol=1e-12, err_msg=key)
+
 
 class TestPlantOperation:
     """Tests for plant operation calculations."""

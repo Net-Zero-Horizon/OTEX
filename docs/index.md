@@ -64,6 +64,7 @@ pip install otex[all]
 ## Basic Usage
 
 ```python
+import numpy as np
 from otex.config import parameters_and_constants
 from otex.plant.sizing import otec_sizing
 from otex.economics.costs import capex_opex_lcoe
@@ -75,9 +76,14 @@ inputs = parameters_and_constants(
     fluid_type='ammonia'
 )
 
-# Size the plant for given ocean conditions
-T_WW, T_CW = 28.0, 5.0  # Warm and cold water temperatures
-plant = otec_sizing([T_WW], [T_CW], 3.0, 3.0, inputs, 'low_cost')
+# Site: 20 km offshore. Set both before sizing, which applies eff_trans
+# to the net power.
+inputs['dist_shore'] = np.array([20.0])  # km
+inputs['eff_trans'] = 0.977              # transmission efficiency
+
+# Size the plant for given ocean conditions (temperatures as arrays)
+T_WW, T_CW = np.array([28.0]), np.array([5.0])  # Warm and cold water, °C
+plant = otec_sizing(T_WW, T_CW, 3.0, 3.0, inputs, 'low_cost')
 
 # Calculate costs
 costs, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, 'low_cost')
