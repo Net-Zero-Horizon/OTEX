@@ -112,11 +112,16 @@ df = run_regional_optimization(
 print(df.head())
 ```
 
+The optimiser solves one non-linear program per site, one site after
+another. As a guide, a test run took about 7 s per site, which is roughly
+four hours for the ~2,100 sites of Jamaica.
+
 ## Output columns
 
-The optimiser writes
+The `otex-regional-optimal` command writes
 `OTEC_sites_optimal_<region>_<year_label>_<cost_level>.csv` to the
-region directory with:
+region directory (`run_regional_optimization` returns the same table as a
+DataFrame and leaves saving to you) with:
 
 | Column | Meaning |
 |---|---|
@@ -156,8 +161,11 @@ region directory with:
 
 ```python
 import pandas as pd
-fwd = pd.read_csv("…/OTEC_sites_<region>_…_100.0_MW_low_cost.csv", sep=';')
-opt = pd.read_csv("…/OTEC_sites_optimal_<region>_…_low_cost.csv", sep=';')
+# Forward run: otex-regional Jamaica --year-start 2020 --year-end 2023
+fwd_run = "Jamaica_rankine_closed_ammonia_offshore_2020-2023_100.0_MW_low_cost"
+fwd = pd.read_csv(f"Data_Results/Jamaica/{fwd_run}/OTEC_sites_{fwd_run}.csv", sep=';')
+# Inverse run: otex-regional-optimal Jamaica --year-start 2020 --year-end 2023
+opt = pd.read_csv("Data_Results/Jamaica/OTEC_sites_optimal_Jamaica_2020-2023_low_cost.csv", sep=';')
 
 merged = fwd.merge(
     opt[['longitude','latitude','lcoe_min','p_gross_opt_MW']],

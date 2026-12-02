@@ -63,12 +63,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   NaN efficiency / cable cost instead of uninitialised memory.
 - **``CoolPropFluid`` property methods raised ``IndexError`` on empty
   arrays**; they return an empty array, as ``PolynomialAmmonia`` does.
+- **Existing downloads were reused on their file name alone.** CMEMS and
+  HYCOM write ``T_<depth>m_<year>_<region>_<part>.nc`` into the same
+  region directory, so a HYCOM run silently analysed CMEMS files already
+  there (and the reverse): a Jamaica HYCOM run over CMEMS files reported
+  success with 3 sites instead of 1739. Files downloaded by an older
+  version with a different download window were reused too, dropping
+  every site outside the old window (364 of 2103 for Jamaica). Both
+  downloaders now check an existing file's data source and coverage
+  (``otex.data.cache_validation``) and raise ``CachedFileMismatch`` naming
+  the file; nothing is deleted or re-downloaded automatically. HYCOM
+  files are now tagged with an ``otex_data_source`` attribute. File and
+  directory names are unchanged.
+- **``02_regional_analysis.ipynb`` did not run**: it called
+  ``load_sites()`` without a region (required since 0.2.0), read a
+  ``demand`` column that ``load_regions()`` no longer has, and looked for
+  results under an old run-directory name. It also printed AEP
+  (MWh) under a GWh label.
+- **Documentation examples that failed as written**: stale result paths
+  in the regional and climate tutorials; ``load_sites()``
+  without a region and water depth printed as distance to shore in the
+  regional tutorial; a ``KeyError: 'dist_shore'`` and a histogram of
+  Tornado results in the quickstart tutorial; a custom-cost example
+  without imports or a sized plant in the README;
+  ``get_thermodynamic_cycle('rankine_closed')`` without a working fluid
+  and ``replace(HIGH_COST, discount_rate=...)`` in the API reference.
+- **API reference out of date**: ``p_gross`` default shown as ``-136000``
+  (it is ``-100000``) and wrong parameter names for ``download_data``,
+  ``data_processing`` and ``load_temperatures``.
 
 ### Changed
 - ``01_quickstart.ipynb``, ``docs/tutorials/quickstart.md`` and the
   ``docs/index.md`` example now set ``dist_shore`` / ``eff_trans`` before
   sizing; the tutorial shows real output; the index example passes
   arrays and a distance to shore so it runs as written.
+- The documentation states that CMEMS and HYCOM runs of one region need
+  separate ``output_dir``s, and gives measured run times for the
+  Kalina / Uehara cycles and the per-site optimiser.
 
 ## [0.5.3] - 2026-07-26
 

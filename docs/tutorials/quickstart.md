@@ -157,6 +157,8 @@ from otex.config import parameters_and_constants
 from otex.economics import capex_opex_lcoe
 
 inputs = parameters_and_constants(p_gross=-50000, cost_level=my_scheme)
+inputs['dist_shore'] = np.array([dist])   # a new inputs dict needs the site data again
+inputs['eff_trans'] = 0.979 - 1e-6 * dist**2 - 9e-5 * dist
 costs_dict, capex_total, opex, lcoe = capex_opex_lcoe(plant, inputs, my_scheme)
 print(f"Custom LCOE: {lcoe[0]:.2f} ct/kWh")
 ```
@@ -196,10 +198,10 @@ mc = MonteCarloAnalysis(
     p_gross=-50000,
     cost_level='low_cost'
 )
-results = mc.run(show_progress=True)
+mc_results = mc.run(show_progress=True)
 
 # Get statistics
-stats = results.compute_statistics()
+stats = mc_results.compute_statistics()
 lcoe = stats['lcoe']
 
 print(f"\nLCOE Results (100 samples)")
@@ -226,25 +228,25 @@ tornado = TornadoAnalysis(
     cost_level='low_cost'
 )
 
-results = tornado.run(output='lcoe', show_progress=True)
+tornado_results = tornado.run(output='lcoe', show_progress=True)
 
 print(f"\nParameter Sensitivity (LCOE)")
-print(f"Baseline: {results.baseline:.2f} ct/kWh")
+print(f"Baseline: {tornado_results.baseline:.2f} ct/kWh")
 print(f"{'='*50}")
-for name, swing in results.get_ranking()[:5]:
+for name, swing in tornado_results.get_ranking()[:5]:
     print(f"{name:40s} {swing:+.2f} ct/kWh")
 ```
 
 Output:
 ```
 Parameter Sensitivity (LCOE)
-Baseline: 24.19 ct/kWh
+Baseline: 29.94 ct/kWh
 ==================================================
-discount_rate                            +15.51 ct/kWh
-capex_structure_factor                   +5.42 ct/kWh
-turbine_isentropic_efficiency            -4.87 ct/kWh
-capex_HX_factor                          +2.41 ct/kWh
-opex_factor                              +2.13 ct/kWh
+discount_rate                            +19.19 ct/kWh
+capex_structure_factor                   +7.77 ct/kWh
+turbine_isentropic_efficiency            -6.61 ct/kWh
+capex_HX_factor                          +2.93 ct/kWh
+opex_factor                              +2.64 ct/kWh
 ```
 
 ## 8. Visualization
@@ -257,7 +259,7 @@ from otex.analysis import plot_histogram, plot_tornado
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
 
 # Plot LCOE distribution
-plot_histogram(results, output='lcoe', ax=ax1)
+plot_histogram(mc_results, output='lcoe', ax=ax1)
 
 # Plot tornado diagram
 plot_tornado(tornado_results, ax=ax2, top_n=8)

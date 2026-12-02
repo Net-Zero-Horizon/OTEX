@@ -210,6 +210,12 @@ def download_data(cost_level,inputs,studied_region,new_path):
                     file_is_valid = False
 
                 if file_is_valid:
+                    # Reusing a file on its name alone silently analysed HYCOM
+                    # files, or files with another download window. Kept out
+                    # of the try above so a mismatch is reported, not treated
+                    # as a corrupted file and deleted.
+                    from otex.data.cache_validation import validate_cached_file
+                    validate_cached_file(filepath, 'CMEMS', north, south, west, east)
                     print('File already exists and is valid. No download necessary.', flush=True)
                     continue
                 else:

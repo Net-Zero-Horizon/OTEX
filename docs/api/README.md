@@ -24,7 +24,7 @@ Configuration management for OTEX analyses.
 
 ```python
 def parameters_and_constants(
-    p_gross: float = -136000,
+    p_gross: float = -100000,
     cost_level: Union[str, CostScheme] = 'low_cost',
     data: str = 'CMEMS',
     fluid_type: str = 'ammonia',
@@ -108,9 +108,10 @@ Available cycles:
 - `UeharaCycle` - Advanced ammonia-water cycle
 
 ```python
-from otex.core import get_thermodynamic_cycle
+from otex.core import get_thermodynamic_cycle, get_working_fluid
 
-cycle = get_thermodynamic_cycle('rankine_closed')
+# Closed cycles need a working fluid
+cycle = get_thermodynamic_cycle('rankine_closed', working_fluid=get_working_fluid('ammonia'))
 cycle = get_thermodynamic_cycle('kalina', ammonia_concentration=0.7)
 ```
 
@@ -265,17 +266,26 @@ my_scheme = CostScheme(
 
 # Derived from an existing scheme — modify specific parameters
 optimistic = replace(LOW_COST, turbine_coeff=280, capex_extra_fraction=0.03)
-pessimistic = replace(HIGH_COST, discount_rate=0.12)   # discount_rate via Economics
+pessimistic = replace(HIGH_COST, capex_extra_fraction=0.25)
 ```
+
+A `CostScheme` holds cost coefficients only. The discount rate, lifetime and
+availability belong to `Economics`:
+`OTEXConfig(economics=Economics(cost_level=pessimistic, discount_rate=0.12))`.
 
 **Using a custom scheme anywhere `cost_level` is accepted:**
 
 ```python
+from otex.config import OTEXConfig, Economics, parameters_and_constants
+from otex.economics import capex_opex_lcoe
+
+# `plant` and `inputs` come from the otec_sizing example above, where
+# dist_shore and eff_trans were set before sizing.
 costs, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, cost_level=my_scheme)
 
 config = OTEXConfig(economics=Economics(cost_level=my_scheme))
 
-inputs = parameters_and_constants(cost_level=my_scheme)
+custom_inputs = parameters_and_constants(cost_level=my_scheme)
 ```
 
 ### `get_cost_scheme`
@@ -444,7 +454,7 @@ class MonteCarloAnalysis:
         T_WW: float,
         T_CW: float,
         config: Optional[UncertaintyConfig] = None,
-        p_gross: float = -136000,
+        p_gross: float = -100000,
         cost_level: str = 'low_cost'
     ): ...
 
@@ -485,7 +495,7 @@ class TornadoAnalysis:
         T_CW: float,
         variation_pct: float = 10.0,
         config: Optional[UncertaintyConfig] = None,
-        p_gross: float = -136000,
+        p_gross: float = -100000,
         cost_level: str = 'low_cost'
     ): ...
 
@@ -508,7 +518,7 @@ class SobolAnalysis:
         n_samples: int = 1024,
         calc_second_order: bool = False,
         config: Optional[UncertaintyConfig] = None,
-        p_gross: float = -136000,
+        p_gross: float = -100000,
         cost_level: str = 'low_cost'
     ): ...
 
@@ -629,11 +639,16 @@ def download_data(
     cost_level: str,
     inputs: Dict,
     studied_region: str,
-    dl_path: str
+    new_path: str
 ) -> List[str]
 ```
 
-Download CMEMS oceanographic data for a region.
+Download CMEMS oceanographic data for a region into `new_path`, one NetCDF
+per depth, year and region part. A file that already exists is reused only
+if it holds CMEMS data and covers the region's download window; otherwise
+`otex.data.cache_validation.CachedFileMismatch` (a `ValueError`) is raised.
+`otex.data.hycom.download_data` has the same signature and behaviour for
+HYCOM.
 
 ### `data_processing`
 
@@ -644,7 +659,7 @@ def data_processing(
     inputs: Dict,
     studied_region: str,
     new_path: str,
-    water_type: str,
+    water: str,
     nan_columns: Optional[np.ndarray] = None
 ) -> Tuple[...]
 ```
@@ -655,7 +670,7 @@ Process downloaded NetCDF files into temperature profiles.
 
 ```python
 def load_temperatures(
-    h5_file: str,
+    file: str,
     inputs: Dict
 ) -> Tuple[...]
 ```

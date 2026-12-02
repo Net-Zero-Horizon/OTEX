@@ -186,12 +186,9 @@ def download_data(cost_level, inputs, studied_region, new_path):
 
                         nc = netCDF4.Dataset(filepath, "r")
                         nc.close()
-                        print(
-                            f"    [HYCOM download] {filename} already exists and is valid.",
-                            flush=True,
-                        )
-                        continue
+                        readable = True
                     except Exception:
+                        readable = False
                         print(
                             f"    [HYCOM download] {filename} is corrupted, re-downloading...",
                             flush=True,
@@ -200,6 +197,19 @@ def download_data(cost_level, inputs, studied_region, new_path):
                             os.remove(filepath)
                         except OSError:
                             pass
+
+                    if readable:
+                        # Reusing a file on its name alone silently analysed
+                        # CMEMS files, or files with another download window.
+                        # Kept out of the try above so a mismatch is reported,
+                        # not treated as a corrupted file and deleted.
+                        from otex.data.cache_validation import validate_cached_file
+                        validate_cached_file(filepath, "HYCOM", north, south, west, east)
+                        print(
+                            f"    [HYCOM download] {filename} already exists and is valid.",
+                            flush=True,
+                        )
+                        continue
 
                 start_time = _time()
                 print(
@@ -290,6 +300,11 @@ def download_data(cost_level, inputs, studied_region, new_path):
                             ),
                         },
                     )
+
+                    # Tag the file so a later run can tell it from a CMEMS
+                    # download of the same name (see otex.data.cache_validation).
+                    out_ds.attrs["otex_data_source"] = "HYCOM"
+                    out_ds.attrs["source"] = opendap_url
 
                     # Ensure output directory exists
                     os.makedirs(os.path.dirname(filepath) or new_path, exist_ok=True)
