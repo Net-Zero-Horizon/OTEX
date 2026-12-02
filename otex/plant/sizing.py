@@ -88,8 +88,9 @@ def seawater_pipe_sizing(T_in,m_water,rho,length,inputs):
     # Work arrays take the shape of the inputs. They used to be flat
     # (sized with np.size), which only matched 1-D inputs: 2-D temperatures
     # raised IndexError / broadcast errors as soon as a second pipe pair
-    # was needed.
-    shape = np.broadcast_shapes(np.shape(T_in), np.shape(m_water))
+    # was needed. Scalar inputs keep the (1,) work arrays np.size gave
+    # them; a 0-d shape would turn these into immutable numpy scalars.
+    shape = np.broadcast_shapes(np.shape(T_in), np.shape(m_water)) or (1,)
 
     u_pipes = np.ones(shape,dtype=np.float64)*u_pipes
     p_drop = np.ones(shape,dtype=np.float64)*pressure_drop_nom
@@ -195,9 +196,31 @@ def seawater_pipe_sizing(T_in,m_water,rho,length,inputs):
     return pipes
 
 
+def _array_if_sequence(value):
+    """Turn a list / tuple into a float array; leave arrays and scalars alone."""
+    if isinstance(value, (list, tuple)):
+        return np.asarray(value, dtype=np.float64)
+    return value
+
+
 def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
         
     # inputs = parameters_and_constants(cost_level)
+
+    # OTEX sign convention: power leaving the plant is negative. A positive
+    # or zero p_gross used to run to completion with negative heat-exchanger
+    # areas and flows and a NaN net power.
+    if np.any(np.asarray(inputs['p_gross']) >= 0):
+        raise ValueError(
+            f"p_gross must be negative (power output is negative in OTEX), "
+            f"e.g. p_gross=-50000 for a 50 MW plant; got {inputs['p_gross']}."
+        )
+
+    # Plain Python sequences used to fail on the first subtraction.
+    T_WW_in = _array_if_sequence(T_WW_in)
+    T_CW_in = _array_if_sequence(T_CW_in)
+    del_T_WW = _array_if_sequence(del_T_WW)
+    del_T_CW = _array_if_sequence(del_T_CW)
     
     T_evap,T_cond,p_evap,p_cond = saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs)
 

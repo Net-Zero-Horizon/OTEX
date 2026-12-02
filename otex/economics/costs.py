@@ -206,9 +206,12 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
 
         capex_cable = np.empty(np.shape(dist_shore),dtype=np.float64)
         # AC cables for distances below or equal to 50 km, source: Bosch et al. (2019), costs converted from US$(2016) to US$(2021) with conversion factor 1.10411)
-        capex_cable[dist_shore <= 50] = (8.5*dist_shore[dist_shore <= 50]+56.8)*1.10411 * cable_factor
+        # The AC/DC switch follows ``threshold_AC_DC`` (default 50 km), the
+        # same one used for the transmission efficiency; it was hardcoded here.
+        use_ac = dist_shore <= inputs.get('threshold_AC_DC', 50.0)
+        capex_cable[use_ac] = (8.5*dist_shore[use_ac]+56.8)*1.10411 * cable_factor
         # DC cables for distances beyond 50 km, source: Bosch et al. (2019), costs converted from US$(2016) to US$(2021) with conversion factor 1.10411)
-        capex_cable[dist_shore > 50] = (2.2*dist_shore[dist_shore > 50]+387.8)*1.10411 * cable_factor
+        capex_cable[~use_ac] = (2.2*dist_shore[~use_ac]+387.8)*1.10411 * cable_factor
 
         CAPEX_turbine = capex_turbine*-p_gross
         CAPEX_evap = capex_HX*A_evap

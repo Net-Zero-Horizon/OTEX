@@ -93,6 +93,50 @@ class TestPlantSizing:
         assert plant['m_CW_nom'][0] > 0
 
     @pytest.mark.parametrize('cycle_type', [
+        'rankine_closed', 'rankine_open', 'kalina'])
+    @pytest.mark.parametrize('as_input', [
+        float, np.float64, np.array, lambda t: [t], lambda t: (t,)],
+        ids=['float', 'np.float64', '0-d array', 'list', 'tuple'])
+    def test_scalar_and_sequence_temperatures(self, cycle_type, as_input):
+        """Scalars, 0-d arrays, lists and tuples size the same plant.
+
+        Scalars must keep working (they did before the pipe work arrays
+        followed the input shape); lists and tuples used to raise
+        ``TypeError`` on the first subtraction.
+        """
+        from otex.config import parameters_and_constants
+        from otex.plant.sizing import otec_sizing
+
+        def size(T_warm, T_cold):
+            inputs = parameters_and_constants(p_gross=-50000,
+                                              cycle_type=cycle_type)
+            return otec_sizing(T_warm, T_cold, 3.0, 3.0, inputs, 'low_cost')
+
+        reference = size(np.array([28.0]), np.array([5.0]))
+        plant = size(as_input(28.0), as_input(5.0))
+
+        for key in ('p_net_nom', 'A_evap', 'A_cond', 'm_WW_nom', 'm_CW_nom',
+                    'p_pump_total_nom', 'd_pipes_CW'):
+            np.testing.assert_allclose(np.ravel(plant[key]),
+                                       np.ravel(reference[key]),
+                                       rtol=1e-12, err_msg=key)
+
+    @pytest.mark.parametrize('p_gross', [50000, 0])
+    def test_non_negative_gross_power_is_rejected(self, p_gross):
+        """A positive or zero p_gross raises instead of sizing nonsense.
+
+        Regression: it used to return negative heat-exchanger areas and
+        flows with a NaN net power, and no error.
+        """
+        from otex.config import parameters_and_constants
+        from otex.plant.sizing import otec_sizing
+
+        inputs = parameters_and_constants(p_gross=p_gross)
+        with pytest.raises(ValueError, match='p_gross must be negative'):
+            otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0,
+                        inputs, 'low_cost')
+
+    @pytest.mark.parametrize('cycle_type', [
         'rankine_closed', 'rankine_hybrid', 'rankine_open', 'kalina', 'uehara'])
     @pytest.mark.parametrize('shape', [(1, 1), (1, 3), (2, 3)])
     def test_2d_inputs_match_1d(self, cycle_type, shape):

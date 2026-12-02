@@ -258,6 +258,14 @@ class CoolPropFluid(WorkingFluid):
         input1_arr = np.atleast_1d(input1_val)
         input2_arr = np.atleast_1d(input2_val)
 
+        # Empty input → empty output (no CoolProp call). Checked first: an
+        # empty array paired with a scalar otherwise reaches the scalar
+        # branch below and fails indexing element 0.
+        if input1_arr.size == 0:
+            return np.empty(input1_arr.shape, dtype=np.float64)
+        if input2_arr.size == 0:
+            return np.empty(input2_arr.shape, dtype=np.float64)
+
         # Determine the output shape. When one input is broadcast against
         # the other, the non-scalar shape wins. When both are arrays they
         # must already have matching shapes (CoolProp does element-wise).
@@ -280,10 +288,6 @@ class CoolPropFluid(WorkingFluid):
                 input2_name, float(input2_arr.flat[0]),
                 self.coolprop_name,
             )
-
-        # Empty input → empty output (no CoolProp call).
-        if input1_arr.size == 0 or input2_arr.size == 0:
-            return np.empty(original_shape, dtype=np.float64)
 
         # CoolProp.PropsSI requires 1-D inputs; flatten and reshape back.
         # When one input is scalar pass it as a Python float (broadcast).

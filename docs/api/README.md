@@ -154,8 +154,14 @@ Size OTEC plant components for given conditions.
 - `T_CW_in`: Cold water inlet temperature(s) in °C
 - `del_T_WW`: Temperature drop in warm water (°C)
 - `del_T_CW`: Temperature rise in cold water (°C)
-- `inputs`: Configuration dictionary
+- `inputs`: Configuration dictionary. `inputs['p_gross']` must be negative
+  (a positive or zero value raises `ValueError`). `inputs['eff_trans']` is
+  applied to the net power here, so set it **before** sizing; it defaults
+  to `1.0` (net power at the plant terminals)
 - `cost_level`: `'low_cost'`, `'high_cost'`, or a `CostScheme` object
+
+Temperatures may be arrays of any shape, lists, or scalars; array outputs
+have the shape of the temperature arrays.
 
 **Returns:**
 - Dictionary with plant parameters:
@@ -174,6 +180,8 @@ from otex.config import parameters_and_constants
 from otex.plant.sizing import otec_sizing
 
 inputs = parameters_and_constants(p_gross=-50000)
+inputs['dist_shore'] = np.array([20.0])  # km, used by capex_opex_lcoe
+inputs['eff_trans'] = 0.977              # set before sizing
 plant = otec_sizing(
     np.array([28.0]),
     np.array([5.0]),
@@ -364,11 +372,14 @@ Calculate CAPEX, OPEX, and LCOE for sized plant.
 
 **Parameters:**
 - `otec_plant_nom`: Plant design from `otec_sizing()`
-- `inputs`: Configuration dictionary (must include `dist_shore`, `crf`)
+- `inputs`: Configuration dictionary (must include `dist_shore`, `crf`).
+  Transmission losses are already inside `otec_plant_nom['p_net_nom']`;
+  changing `inputs['eff_trans']` after sizing has no effect here
 - `cost_level`: `'low_cost'`, `'high_cost'`, or a `CostScheme` object
 
 **Returns:**
-- `CAPEX_OPEX_dict`: Component-wise costs
+- `CAPEX_OPEX_dict`: Component-wise costs (floats for one site given as
+  1-D input, one value per site otherwise)
 - `CAPEX_total`: Total CAPEX ($)
 - `OPEX`: Annual OPEX ($/year)
 - `LCOE_nom`: Levelized cost of energy (ct/kWh)
@@ -378,8 +389,8 @@ Calculate CAPEX, OPEX, and LCOE for sized plant.
 from otex.economics import capex_opex_lcoe, LOW_COST
 from dataclasses import replace
 
-inputs['dist_shore'] = np.array([20.0])
-inputs['eff_trans'] = 0.978
+# `plant` and `inputs` come from the otec_sizing example above, where
+# dist_shore and eff_trans were set before sizing.
 
 # Built-in scheme
 costs, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, 'low_cost')

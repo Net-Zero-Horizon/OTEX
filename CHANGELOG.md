@@ -46,6 +46,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pair was needed (``seawater_pipe_sizing`` built flat work arrays). 2-D
   inputs now give the same plants as their 1-D ravel, in the input shape.
   1-D results are bit-for-bit unchanged.
+- **``otec_sizing`` rejected lists and tuples** as temperatures
+  (``TypeError`` on the first subtraction); they are now converted to
+  arrays. Scalar temperatures behave exactly as in 0.5.3.
+- **A positive or zero ``p_gross`` sized a nonsense plant silently**:
+  negative heat-exchanger areas and seawater flows and a NaN net power.
+  ``otec_sizing`` now raises ``ValueError`` naming the sign convention.
+- **A non-default ``threshold_AC_DC`` crashed CMEMS data processing and
+  was ignored by the cable cost.** ``data_processing`` selected sites
+  with the configured threshold but picked their values with a
+  hardcoded 50 km (shape mismatch for any other value), and
+  ``capex_opex_lcoe`` switched AC to DC cable cost at a hardcoded 50 km.
+  Both now use ``threshold_AC_DC``; the efficiency lives in the new
+  ``otex.data.cmems.transmission_efficiency``. Results at the default
+  50 km are bit-for-bit unchanged. Sites with a NaN distance now get a
+  NaN efficiency / cable cost instead of uninitialised memory.
+- **``CoolPropFluid`` property methods raised ``IndexError`` on empty
+  arrays**; they return an empty array, as ``PolynomialAmmonia`` does.
 
 ### Changed
 - ``01_quickstart.ipynb``, ``docs/tutorials/quickstart.md`` and the

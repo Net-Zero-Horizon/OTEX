@@ -155,6 +155,13 @@ class TestCoolPropInputShape:
         assert np.allclose(result, scalar)
 
     @pytest.mark.parametrize('method,arg,value', PROPERTIES)
+    @pytest.mark.parametrize('shape', [(0,), (0, 3)])
+    def test_empty_in_empty_out(self, ammonia, method, arg, value, shape):
+        """Empty arrays return empty arrays instead of raising IndexError."""
+        result = getattr(ammonia, method)(**{arg: np.empty(shape)})
+        assert np.shape(result) == shape
+
+    @pytest.mark.parametrize('method,arg,value', PROPERTIES)
     def test_scalar_in_scalar_out(self, ammonia, method, arg, value):
         """True scalars still return a plain float."""
         assert np.ndim(getattr(ammonia, method)(**{arg: value})) == 0
