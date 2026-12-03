@@ -67,8 +67,8 @@ OTEX enables researchers and engineers to:
 | Rankine Closed | Ammonia/organic fluid closed loop | ✅ Stable |
 | Rankine Open | Flash evaporation of seawater | ✅ Stable |
 | Rankine Hybrid | Combined closed/open cycle | ✅ Stable |
-| Kalina | Ammonia-water mixture | ✅ Stable |
-| Uehara | Advanced ammonia-water cycle | ✅ Stable |
+| Kalina | Ammonia-water mixture boiling and condensing over a temperature glide | ✅ Stable |
+| Uehara | Kalina loop with turbine extraction and a feed heater | ✅ Stable |
 
 ### Working Fluids
 - **Ammonia** (NH₃) - Default, polynomial or CoolProp

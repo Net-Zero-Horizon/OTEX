@@ -7,6 +7,8 @@ Implements:
 - Tornado diagram analysis (local, one-at-a-time)
 """
 
+import os
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 import numpy as np
@@ -250,6 +252,11 @@ def _run_model(
         }
 
 
+def _run_model_args(args: tuple) -> Dict[str, float]:
+    """:func:`_run_model` on one tuple of arguments, for process pools."""
+    return _run_model(*args)
+
+
 class SobolAnalysis:
     """
     Global sensitivity analysis using Sobol indices.
@@ -326,22 +333,31 @@ class SobolAnalysis:
         )
 
         n_runs = param_values.shape[0]
-        Y = np.zeros(n_runs)
+        args_list = [
+            (self.T_WW, self.T_CW, dict(zip(problem['names'], values)),
+             self.p_gross, self.cost_level, self.cycle_type, self.fluid_type,
+             self.installation_type, self.use_coolprop)
+            for values in param_values
+        ]
 
-        # Run model for each sample
-        iterator = range(n_runs)
-        if show_progress:
-            iterator = tqdm(iterator, desc=f"Sobol ({output})")
-
-        for i in iterator:
-            overrides = dict(zip(problem['names'], param_values[i]))
-            result = _run_model(
-                self.T_WW, self.T_CW, overrides,
-                self.p_gross, self.cost_level,
-                self.cycle_type, self.fluid_type,
-                self.installation_type, self.use_coolprop,
-            )
-            Y[i] = result[output]
+        # A sample takes a few hundredths of a second with the Rankine
+        # cycles and up to a few seconds with Kalina and Uehara, whose
+        # design follows the mixture along both heat exchangers; the
+        # Saltelli scheme asks for n_samples * (n_params + 2) of them.
+        # Run them in parallel, as the Monte Carlo analysis does.
+        if self.config.parallel and n_runs > 10:
+            workers = self.config.n_workers or os.cpu_count() or 1
+            with ProcessPoolExecutor(max_workers=workers) as executor:
+                chunk = max(1, n_runs // (4 * workers))
+                results = executor.map(_run_model_args, args_list, chunksize=chunk)
+                if show_progress:
+                    results = tqdm(results, total=n_runs, desc=f"Sobol ({output})")
+                Y = np.array([result[output] for result in results], dtype=float)
+        else:
+            iterator = args_list
+            if show_progress:
+                iterator = tqdm(iterator, desc=f"Sobol ({output})")
+            Y = np.array([_run_model_args(args)[output] for args in iterator], dtype=float)
 
         # Handle NaN values
         valid_mask = ~np.isnan(Y)

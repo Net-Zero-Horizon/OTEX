@@ -119,6 +119,42 @@ class TestConstraints:
         assert cons.values['g_dT_total'] > 0
 
 
+class TestPinchConstraints:
+    """The pinch constraints read the pinch the plant reaches."""
+
+    @staticmethod
+    def _evaluate(cycle_type, **x):
+        from otex.optimization import DesignVector, SiteContext, evaluate, evaluate_constraints
+        inputs = parameters_and_constants(p_gross=-100_000, cycle_type=cycle_type)
+        site = SiteContext(site_id=1, longitude=-77.0, latitude=18.0, T_WW_in=28.0, T_CW_in=5.0,
+                           dist_shore=30.0, eff_trans=0.97, inputs_template=inputs)
+        design = DesignVector(**{'p_gross': -100_000, 'dT_WW': 3.0, 'dT_CW': 3.0,
+                                 'depth_CW': 1000.0, **x})
+        result = evaluate(design, site)
+        return inputs, result, evaluate_constraints(design, result, site)
+
+    def test_pure_fluid_pinch_is_at_the_seawater_outlet(self):
+        inputs, result, cons = self._evaluate('rankine_closed', dT_WW=3.5, dT_CW=2.5)
+        assert np.isnan(result.pinch_evap)
+        assert cons.values['g_pinch_evap'] == pytest.approx(
+            result.T_evap + inputs['T_pinch_WW'] - (28.0 - 3.5))
+        assert cons.values['g_pinch_cond'] == pytest.approx(
+            (5.0 + 2.5) + inputs['T_pinch_CW'] - result.T_cond)
+
+    @pytest.mark.parametrize('cycle_type', ['kalina', 'uehara'])
+    def test_mixture_separator_above_the_warm_water_outlet_is_feasible(self, cycle_type):
+        """Regression: the constraint assumed an isothermal evaporator and
+        rejected every mixture design, whose separator sits above the
+        warm-water outlet by design."""
+        inputs, result, cons = self._evaluate(cycle_type)
+        assert result.T_evap > 28.0 - 3.0
+        assert result.pinch_evap >= inputs['T_pinch_WW'] - 1e-9
+        assert cons.values['g_pinch_evap'] <= 0.0
+        assert cons.values['g_pinch_cond'] <= 0.0
+        assert cons.values['g_pinch_evap'] == pytest.approx(
+            inputs['T_pinch_WW'] - result.pinch_evap)
+
+
 class TestObjective:
 
     def test_objective_value_increases_with_violation(self, caribbean_site):
@@ -150,6 +186,48 @@ class TestOptimizeSite:
         # The optimum must be approximately feasible (penalty-method
         # tolerance is loose, but well within reason).
         assert result.max_violation < 0.1
+
+    def test_pure_fluid_objective_has_no_steps(self, caribbean_site):
+        """Regression: the evaporating and condensing temperatures of a
+        pure fluid were rounded to 0.1 K, which left the pinch up to
+        0.05 K short and made the LCOE a staircase that stopped L-BFGS-B
+        at the 6 K corner (15.73 instead of 15.08 ct/kWh with CoolProp)."""
+        from otex.optimization import DesignVector, evaluate
+        from otex.optimization.constraints import evaluate_constraints
+
+        lcoe = []
+        for dT_WW in (5.0, 5.05, 5.1):
+            x = DesignVector(p_gross=-100_000, dT_WW=dT_WW, dT_CW=5.0, depth_CW=1000.0)
+            result = evaluate(x, caribbean_site)
+            assert result.T_evap == pytest.approx(28.0 - dT_WW - 1.0, abs=1e-12)
+            assert evaluate_constraints(x, result, caribbean_site).values['g_pinch_evap'] <= 1e-12
+            lcoe.append(result.lcoe)
+        # Smooth: equal steps of the drop give near-equal steps of the LCOE
+        assert lcoe[2] - lcoe[1] == pytest.approx(lcoe[1] - lcoe[0], rel=0.05)
+
+    def test_pattern_search_moves_past_the_steps_of_a_mixture(self):
+        """Kalina places its separator on a 0.1 K grid, so its LCOE has
+        steps; L-BFGS-B stopped 2 % short of the optimum on them."""
+        import itertools
+        from otex.optimization import DesignVector, SiteContext, optimize_site
+        from otex.optimization.objective import build_objective
+
+        site = SiteContext(
+            site_id=1, longitude=-77.0, latitude=18.0, T_WW_in=28.0, T_CW_in=5.0,
+            dist_shore=30.0, eff_trans=0.97,
+            inputs_template=parameters_and_constants(p_gross=-100_000, cycle_type='kalina'),
+        )
+        x0 = DesignVector(p_gross=-100_000, dT_WW=3.0, dT_CW=3.0, depth_CW=1000.0).as_array()
+        gradient_only = optimize_site(site, x0=x0, polish=False)
+        result = optimize_site(site, x0=x0)
+        assert result.success
+        assert result.lcoe < 0.99 * gradient_only.lcoe
+        # No better design a quarter of a kelvin away in either drop
+        J = build_objective(site)
+        J_opt = J(result.x.as_array())
+        for dW, dC in itertools.product((-0.25, 0.0, 0.25), repeat=2):
+            x = result.x.as_array() + np.array([0.0, dW, dC, 0.0])
+            assert J(x) >= J_opt - 1e-9
 
 
 class TestUserConstraints:

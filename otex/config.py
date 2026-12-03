@@ -63,18 +63,27 @@ class HeatTransfer:
 
 @dataclass
 class TemperatureDeltas:
-    """Temperature difference ranges for optimization loops."""
+    """Ranges of the seawater temperature drops that ``on_design_analysis``
+    searches for the lowest LCOE.
+
+    The ranges bracket the optimum at OTEC conditions (warm water
+    24-30 °C, cold water 4-8 °C, 20-100 km from shore): 3-5.5 K for the
+    warm water and 3.5-8.5 K for the cold water, the larger values for
+    the mixture cycles, whose glide follows a larger drop. The old upper
+    bound of 5 K cut off the cold-water optimum, by up to 1.5 % of LCOE
+    for closed Rankine and 4.6 % for Kalina and Uehara.
+    """
 
     # Warm water temperature drop range
     dT_WW_min: float = 2.0              # °C - Minimum ΔT warm water
-    dT_WW_max: float = 5.0              # °C - Maximum ΔT warm water
+    dT_WW_max: float = 8.0              # °C - Maximum ΔT warm water
 
     # Cold water temperature rise range
     dT_CW_min: float = 2.0              # °C - Minimum ΔT cold water
-    dT_CW_max: float = 5.0              # °C - Maximum ΔT cold water
+    dT_CW_max: float = 10.0             # °C - Maximum ΔT cold water
 
-    # Loop interval
-    interval: float = 0.5               # °C - Step size for optimization loops
+    # Resolution of the search
+    interval: float = 0.5               # °C
 
 
 @dataclass
@@ -209,7 +218,15 @@ class CycleConfig:
     ] = 'ammonia'
 
     use_coolprop: bool = True           # Use CoolProp for fluid properties
-    ammonia_concentration: float = 0.7  # NH3 mass fraction for Kalina/Uehara
+    # NH3 mass fraction of the basic solution for Kalina/Uehara. With the
+    # default split ratio (0.70) it comes within 1.5 % of the lowest LCOE
+    # over composition and split ratio at warm water of 22-30 degC (see
+    # KalinaCycle). Leaner solutions leave little pressure
+    # drop for the turbine at OTEC temperatures: the default 50 MW plant
+    # nets 30 MW at 0.95, 17 MW at 0.90, and has no design at 0.80 or 0.70
+    # (the separator cannot boil off 70 % of the solution below the warm
+    # seawater temperature).
+    ammonia_concentration: float = 0.95
 
 
 @dataclass

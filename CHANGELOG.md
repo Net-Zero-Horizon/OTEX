@@ -91,8 +91,345 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **API reference out of date**: ``p_gross`` default shown as ``-136000``
   (it is ``-100000``) and wrong parameter names for ``download_data``,
   ``data_processing`` and ``load_temperatures``.
+- **Kalina and Uehara got no credit for the temperature glide of the
+  mixture.** An ammonia-water solution boils and condenses over a range
+  of temperatures, so it can follow the seawater in counter-flow; that
+  is the reason to use one. The plant sized both heat exchangers for a
+  working fluid at one temperature and put the separator where pure
+  ammonia would boil (``T_WW_in - del_T_WW - T_pinch_WW``) and the
+  condenser outlet where it would condense. The design of a mixture
+  cycle now comes from a pinch analysis (``glide_design`` of
+  ``KalinaCycle`` / ``UeharaCycle``): the warmest separator and the
+  coldest condenser outlet, on a 0.1 K grid, at which the working fluid
+  stays ``T_pinch_WW`` below the warm seawater and ``T_pinch_CW`` above
+  the cold seawater everywhere along each exchanger. Both exchangers are
+  sized along the temperature profiles of the two streams (new module
+  ``otex.plant.heat_exchangers``: counter-flow area as a sum of log-mean
+  segments over 17 points of the profile). For the default plant at
+  28 / 5 °C the separator moves from 24.0 to 27.0 °C and the condenser
+  outlet from 9.0 to 6.9 °C. The plant dict gains ``split_ratio_nom``,
+  ``extraction_ratio_nom``, ``pinch_evap_nom`` and ``pinch_cond_nom``
+  (the smallest temperature difference reached in each exchanger).
+- **The Uehara cycle had no extraction and no feed heater.** It was the
+  Kalina loop with its turbine split into two stages and nothing between
+  them. ``UeharaCycle`` is now the cycle of Uehara, Ikegami & Nishida
+  (1998): part of the vapour leaves between the two turbine stages for a
+  feed heater, which warms the condensate between the two pumps.
+  ``inputs['uehara_extraction_pressure_fraction']`` (default 0.25) places
+  the extraction pressure between the condenser and evaporator
+  pressures; the extracted flow is the most the heater can condense
+  (saturated liquid out) unless ``inputs['uehara_extraction_ratio']``
+  gives it. ``tests/test_core_cycles.py`` runs both cycles on the two
+  cases of Ikegami, Yasunaga & Harada (2006).
+- **The NH3-H2O mixture model ignored pressure in the vapour phase, and
+  Kalina and Uehara beat the Carnot limit.** ``AmmoniaWaterMixture``
+  took vapour enthalpy and entropy from the temperature alone, so a
+  turbine got 57 % more work than the fluid holds: 98.6 kJ/kg for an
+  isentropic expansion from 24 °C and 6.86 bar to 4.19 bar, where
+  CoolProp gives 62.9 kJ/kg for ammonia. With ideal machines the Kalina
+  cycle reached 7.6 % between 24 and 9 °C (Carnot: 5.05 %), and the
+  default 50 MW Kalina plant turned 6.4 % of its evaporator heat into
+  gross power. The model is now the Gibbs-energy formulation of Ibrahim
+  & Klein (1993): one function per phase for enthalpy, entropy and
+  volume, phase equilibrium from equal chemical potentials. It
+  reproduces the check values printed for this formulation in the
+  M-PROPATH manual to 6-7 digits (1 bar), the vapour pressure and latent
+  heat of both pure components within 0.6 % and 0.2 % of CoolProp
+  (5-35 °C), and the bubble pressures of Tillner-Roth & Friend (1998)
+  within 1.5 % for 70-100 % ammonia between 0 and 30 °C (4 % low at
+  60 %, 7 % at 50 %). The same expansion now gives 63.0 kJ/kg. New
+  methods: ``flash``, ``flash_pressure``, ``flash_temperature``,
+  ``dew_pressure``, ``density_liquid``, ``density_vapor``,
+  ``state_at_entropy``, ``state_at_enthalpy``. The signatures of the
+  existing methods are unchanged; ``enthalpy_vapor`` and
+  ``entropy_vapor`` now use the pressure they are given.
+- **Kalina and Uehara cycle states rebuilt on those properties.** The
+  evaporator pressure is the one at which the design split ratio of the
+  basic solution is vapour at the separator temperature (it was the
+  bubble pressure there, which put the separator above the warm
+  seawater: 37.8 °C for 70 % ammonia and a split of 0.30), and the
+  condenser outlet is liquid at its bubble point. The split ratio is the
+  vapour fraction of that flash instead of a number imposed on the mass
+  balance, the silent clipping of the split ratio to 0.05-0.45 is gone
+  (a value outside 0-1 raises ``ValueError``), and the pump work uses
+  the density of the solution instead of ``rho_NH3``.
+- **Uehara plants were sized for 41 % more working fluid than their
+  cycle needs.** Sizing and off-design operation took the turbine work
+  from the first of the two stages only (868.6 kg/s where
+  ``UeharaCycle.calculate_mass_flow`` gave 616.3 for 50 MW), which
+  inflated the evaporator duty (1113 MW against 808 MW), both heat
+  exchangers and the seawater flows, while the pump was sized for the
+  turbine flow instead of the basic solution (489 kW against 1736 kW).
+  The Kalina absorber duty left out the lean liquid, so its plant missed
+  the first law by 5.3 MW. Both cycles now take turbine flow, evaporator
+  and condenser duties and pump power from the states of their own
+  cycle class; the first law closes to rounding for every cycle.
+- **Kalina working-fluid pump power was under-counted by the split
+  ratio.** Sizing and off-design operation multiplied the pump head by
+  the turbine (rich-vapour) flow, but the pump moves the whole basic
+  solution, ``1/f`` times more (331 kW instead of 1103 kW for a 50 MW
+  plant at ``f = 0.30``). ``m_NH3`` is still the turbine flow.
+- **``inputs['p_cond_design']`` accepted pressures the absorber cannot
+  hold**, and ``inputs['p_evap_design']`` pressures at which no vapour
+  reaches the turbine. For Kalina and Uehara a given pressure now fixes
+  the state (the separator temperature follows from the split ratio,
+  the condenser outlet is the bubble point), and a pressure that leaves
+  less than the design pinch in its exchanger, or at which the cycle
+  does not run, raises ``ValueError`` naming the pressure, the pinch it
+  leaves and the target. Other cycles ignore both keys, as before.
+- **The Kalina design optimiser searched condenser pressures the absorber
+  cannot hold.** ``optimize_kalina_design`` swept ``p_cond`` down to half
+  the bubble pressure of the basic solution at ``T_cond``. Below that
+  pressure the solution is liquid only at a temperature under ``T_cond``,
+  so its optimum could need an absorber far colder than the cold
+  seawater (-9.8 °C with 4.5 °C seawater) and run above the Carnot limit
+  of the cycle (9.24 % net efficiency against 5.43 %). The default grid is now
+  ``(1.0,)`` (the pressure of the pinch analysis) and values below 1.0
+  raise ``ValueError``; values above 1.0 (sub-cooled absorber outlet)
+  remain valid.
+- **``optimize_kalina_design(cycle_class=UeharaCycle)`` ignored the
+  split-ratio grid**: it wrote ``kalina_split_ratio``, which the Uehara
+  cycle does not read, so every split ratio sized the same plant.
+- **``optimize_kalina_design`` picked the design with the most net
+  power, whatever it cost.** At a given gross power, smaller pinches
+  (larger exchangers) and larger seawater temperature drops always add
+  net power, so the search ended at the smallest pinch and the largest
+  drops of its grids. It now minimises the LCOE at the design point
+  (``capex_opex_lcoe``, as ``on_design_analysis`` does) and needs the
+  distance to shore for the cable cost (``dist_shore=`` in km or
+  ``inputs['dist_shore']``; ``ValueError`` without it). The result
+  carries ``LCOE`` and ``objective``; ``objective='p_net'`` keeps the old
+  criterion. For the default 50 MW Kalina plant at 28 / 5 °C, 20 km from
+  shore: 22.85 ct/kWh and 35.3 MW net (0.75 / 1.5 K pinches), against
+  24.53 ct/kWh and 36.5 MW net (0.5 / 0.5 K) for the most net power;
+  Uehara, 22.69 ct/kWh and 35.4 MW against 24.45 ct/kWh and 36.6 MW,
+  with the same pinches. The most net power costs 7-8 % more per kWh.
+- **Off-design operation of every cycle drew heat its exchangers cannot
+  transfer.** The effectiveness-NTU regulation kept the design
+  turbine flow in the hours the evaporator limits (more power than the
+  evaporator can supply) and the design warm-water flow in the hours the
+  condenser limits (with less heat than that flow gives off). The new
+  ``heat_exchanger_regulation`` (``otex.plant.components``) takes, for
+  the design areas at the design seawater flows, the duty each exchanger
+  can transfer along the working-fluid profile of the hour; the turbine
+  flow is the smallest of its design value and what those two duties
+  carry, and the exchanger that does not limit it gets just the seawater
+  it needs (heat-transfer coefficient following the flow as
+  ``(m / m_nom) ** 0.65``). Both exchangers transfer exactly what the
+  working fluid takes in and gives off, every hour. For the default
+  closed Rankine plant over a year (365 days of 26-29 °C / 4.7-5.6 °C
+  seawater) mean net power goes from 27.63 to 27.73 MW and the LCOE from
+  32.09 to 31.98 ct/kWh; single hours move by up to 5.6 %.
+  ``initial_NTU_and_epsilon``, ``evaporator_regulation`` and
+  ``condenser_regulation`` are removed.
+- **Off-design operation of Kalina and Uehara left their design point.**
+  It took its pressures from the pure-ammonia polynomial, so at the
+  design temperatures it ran 1.9 % (Kalina) and 4.0 % (Uehara) above the
+  design net power. The new ``mixture_state_regulation`` moves the state
+  on the grid of the design: when the warm water is colder than at
+  design the separator runs colder by the same amount at the design
+  split ratio (never warmer), and the condenser outlet follows the cold
+  water up. Operation at the design temperatures returns the design
+  point.
+- **Off-design pressures of pure fluids came from the ammonia
+  polynomial whatever the fluid**, so a plant designed with R134a,
+  propane or CoolProp ammonia ran at pressures that do not belong to its
+  own design temperatures. ``pressure_regulation`` now uses the
+  saturation line of the working fluid (pure water for the open cycle).
+- **The hybrid cycle's flash-steam turbine did nothing off-design.**
+  Sizing added ``hybrid_secondary_boost`` (10 %) to the output and
+  operation did not, so a hybrid plant produced exactly what a closed
+  plant does at every hour. For the default plant over the year above:
+  27.63 -> 31.76 MW mean net power, 32.09 -> 27.92 ct/kWh.
+- **The open and hybrid cycles left out their vacuum system.** Both
+  cycle classes define the power of the pumps that remove the gases the
+  seawater releases when it flashes (3.5 % of the steam turbine output
+  for the open cycle, 2.5 % for the hybrid), but sizing and operation
+  ignored it. It now counts in ``p_pump_total``
+  (``inputs['vacuum_pump_factor']`` overrides the fraction).
+- **The open cycle ran at the wrong temperatures.** Its pressures came
+  from the ammonia polynomial and its temperatures from a linear
+  inversion of that polynomial, which put a 24 °C flash chamber at
+  32.4 °C; the steam then formed another 3 K below that, on top of the
+  temperature drop and pinch the plant had already taken off; and the
+  condenser duty took the steam back to the warm liquid it flashed from
+  instead of fresh water at the condensing temperature. The open cycle
+  now uses the saturation line of water (IAPWS-IF97, new
+  ``water_saturation_pressure`` / ``water_saturation_temperature`` in
+  ``otex.core.fluids``) and its net efficiency stays below the Carnot
+  limit. Default 50 MW plant at 28 / 5 °C: 33.36 -> 28.61 MW net,
+  3.57 -> 2.40 % net efficiency, 23.65 -> 30.88 ct/kWh.
+- **Hours in which a plant cannot deliver net power were NaN**, which
+  the yearly mean of the LCOE skips: they counted as if the plant had
+  not existed rather than as hours without output. They are now zero
+  output with zero flows (``eff_net`` NaN); NaN still marks hours
+  without seawater data.
+- **``on_design_analysis`` failed on unequal temperature-drop ranges and
+  ignored their lower bounds.** The LCOE matrix was allocated with the
+  warm-water drops along the first axis and filled with the cold-water
+  drops there (``IndexError`` as soon as the two ranges differ in
+  length), and the winning drops were recovered with a hard-coded 2.0 K
+  minimum and, for a single site, the cold-water interval for both.
+- **The seawater temperature drops searched for the lowest LCOE stopped
+  at 5 K**, short of the optimum of the cold-water rise. For warm water
+  at 24-30 °C and cold water at 4-8 °C, 20-100 km from shore, the LCOE
+  is lowest at a warm-water drop of 3-5.5 K and a cold-water rise of
+  3.5-8.5 K, the larger values for Kalina and Uehara, whose glide
+  follows a larger drop. The 5 K bound cost up to 1.5 % of LCOE for
+  closed Rankine and 4.6 % for the mixture cycles. ``TemperatureDeltas``
+  now spans 2-8 K (warm) and 2-10 K (cold), the bounds of the design
+  optimiser (``otex.optimization.DEFAULT_BOUNDS``) 1-8 K and 1-10 K
+  (``otex-regional-optimal --dT-max`` defaults to them; it was 6 K for
+  both), and ``optimize_kalina_design`` searches the same ranges. To keep
+  the wider ranges affordable, ``on_design_analysis`` sizes the pairs of
+  a grid four times as coarse as the step, then moves each site to the
+  cheapest neighbouring pair, at twice the step and then at the step,
+  until none is cheaper. At 300 random sites (24-30.5 °C / 4-8 °C) it
+  lands on the optimum of the full grid at every site, for closed
+  Rankine, Kalina and Uehara and three different ranges. The LCOE at the
+  design point can only fall. Over a year, a plant designed for the
+  warmest decile of the year can come out slightly dearer (0.6 % for
+  closed Rankine over 2103 synthetic sites): the cheapest plant at that
+  temperature takes a larger cold-water rise and loses more power in the
+  colder months. The regional pipeline keeps, at each site, the cheapest
+  of its nine designs over the year, which is not one of those.
+- **Pure fluids evaporated and condensed at temperatures rounded to
+  0.1 K**, which left the pinch up to 0.05 K short of its target and
+  made the LCOE a staircase in the temperature drops. They now sit
+  exactly ``T_pinch_WW`` / ``T_pinch_CW`` from the seawater outlets.
+  Results at whole-degree temperatures are unchanged.
+- **The design optimiser (``otex.optimization.optimize_site``) stopped
+  short of the optimum.** L-BFGS-B, with finite-difference gradients,
+  stops at the first step of the objective it meets: the rounded
+  temperatures above, the integer number of seawater pipes, and the
+  0.1 K grid on which Kalina and Uehara place their separator. At 28 /
+  5 °C, 30 km from shore, it ended closed Rankine (CoolProp) at the
+  6 K corner of its bounds at 15.73 ct/kWh, where 4.2 / 5.7 K gives
+  15.08; Kalina at 14.09 ct/kWh, where 13.80 is reachable; Uehara at
+  14.47 for 13.74; and a Kalina plant capped at 120 MW at 24.74 for
+  18.31. A pattern search now starts from the L-BFGS-B result and moves
+  on to the optimum (``polish=False`` skips it); ``success``,
+  ``n_evaluations`` and ``message`` cover both solvers.
+- **The nominal working-fluid pump power read 5 % below the operating
+  one at the same state**: ``p_pump_NH3_nom`` left out the mechanical
+  efficiency, which sizing applied only to the total. Net power is
+  unchanged.
+- **``seawater_pipe_sizing`` raised ``NameError``** when the nominal pipe
+  velocity is at or below 0.2 m/s; the pipes of such a design are now
+  NaN, as intended.
+- **One infeasible design changed the pipes of every design sized with
+  it.** When a design needed more than 1000 pipe pairs, or a velocity
+  below 0.1 m/s, ``seawater_pipe_sizing`` stopped its pressure-drop
+  iteration for the whole call, so every other site of a regional batch
+  kept the pressure drop of the previous pass and a pump power that did
+  not match its pipes. Now only that design is NaN. The number of pipe
+  pairs comes from the diameter limit directly instead of a loop of up
+  to 1000 passes; results of feasible designs are identical.
+- **The polynomial ammonia (``use_coolprop=False``) inverted its
+  saturation curve over the first axis only**, so a 2-D pressure (hours
+  by sites) gave every row the temperature of its first element, and a
+  NaN pressure warned. The inversion is now element by element
+  (Newton's method on the cubic, which has one root), and
+  ``enthalpies_entropies`` uses the temperatures sizing and operation
+  pass instead of inverting their pressures again.
+- **``scripts/benchmark_literature.py`` ignored the isentropic
+  efficiencies of the papers.** It stored them as ``eff_turb_iso`` /
+  ``eff_pump_NH3_iso``, which nothing reads, so every row ran with the
+  OTEX defaults (0.82 / 0.80). It now sets ``eff_isen_turb`` /
+  ``eff_isen_pump``. It also wrote its CSV to a fixed path in ``/tmp``;
+  ``--output`` now chooses it (default ``bench_otex.csv``).
 
 ### Changed
+- **Results.** The default 50 MW plant at 28 / 5 °C seawater, 3 K drops,
+  20 km from shore, ``low_cost``; "year" is the 365 days of 26-29 °C /
+  4.7-5.6 °C seawater above:
+
+  | Cycle | Net power at design [MW] | LCOE at design [ct/kWh] | Mean net power over the year [MW] | LCOE over the year [ct/kWh] |
+  |---|---|---|---|---|
+  | closed Rankine | 29.30 (unchanged) | 30.26 (unchanged) | 27.63 -> 27.73 | 32.09 -> 31.98 |
+  | open | 33.36 -> 28.61 | 23.65 -> 30.88 | 30.64 -> 26.99 | 25.75 -> 32.73 |
+  | hybrid | 33.71 -> 33.59 | 26.30 -> 26.40 | 27.63 -> 31.76 | 32.09 -> 27.92 |
+  | Kalina | 34.62 -> 29.93 | 21.47 -> 30.11 | 34.57 -> 28.63 | 21.50 -> 31.48 |
+  | Uehara | 30.89 -> 30.09 | 27.46 -> 29.75 | 31.72 -> 28.76 | 26.74 -> 31.13 |
+
+  The old Kalina numbers came from a mixture model that beat the Carnot
+  limit (see above). With both drops fixed at 3 K the mixtures gain
+  little over closed Rankine. With the drops chosen per site, as
+  ``on_design_analysis`` and the regional pipeline do (2-8 K warm, 2-10 K
+  cold), Kalina comes out 10-12 % below closed Rankine in LCOE and Uehara
+  another 0.6 % below Kalina: over 2103 synthetic sites with 26-28.5 °C
+  warm water and 4.6-5.4 °C cold water, nine designs each, the mean LCOE
+  is 24.0-26.4 ct/kWh for closed Rankine, 21.7-23.3 for Kalina and
+  21.6-23.2 for Uehara.
+- **Default split ratio 0.70 for both mixture cycles** (Kalina was 0.30,
+  Uehara 0.20) **and extraction pressure fraction 0.25 for Uehara.** At
+  0.30 the basic solution boils off over less than 1 K, so there is
+  almost no glide to credit, and the Kalina LCOE comes out 4.5 % above
+  closed Rankine. For a 100 MW plant 20 km from shore, with the drops
+  chosen for the lowest LCOE at each site, 0.70 and 95 % ammonia give a
+  Kalina LCOE 10.9 % and an Uehara LCOE 11.4 % below closed Rankine on
+  average over warm water of 26-29 °C and cold water of 4.5 and 5.5 °C,
+  and come within 1.5 % of the lowest LCOE over composition (90-97 %)
+  and split ratio (0.50-0.85) at every site from 22 to 30 °C warm water
+  and 4.5 to 6.5 °C cold water. Pairs with more glide do up to 0.9 %
+  better at 26-29 °C but 11-26 % worse at 22 °C, where the glide
+  outgrows the seawater temperature drop. Between extraction pressure
+  fractions of 0.15 and 0.4 the Uehara LCOE changes by less than 0.1 %.
+- **Default basic solution is 95 % ammonia** (``CycleConfig``,
+  ``KalinaCycle``, ``UeharaCycle``, ``get_thermodynamic_cycle``; it was
+  70 %), the composition of the split ratio above.
+  Leaner solutions leave little pressure drop for the turbine at OTEC
+  temperatures: the default plant nets 30 MW at 95 %, 17 MW at 90 % and
+  has no design at 80 % or 70 %.
+- **Kalina and Uehara state numbering follows Uehara et al. (1998)**:
+  1 absorber outlet, 2 condenser outlet, 3 pump outlet, 4 regenerator
+  outlet (evaporator inlet), 5 separator, 6 rich vapour, 7 lean liquid,
+  8 lean liquid after the regenerator, 9 after the throttle, 10 turbine
+  outlet; Uehara adds 11 (first-stage outlet, at the extraction
+  pressure ``p_ext``), 13 (first-pump outlet) and 15 (feed-heater
+  outlet). ``T_evap`` is the separator temperature and ``T_cond`` the
+  condenser outlet. The states also carry ``split_ratio``, ``x_lean``,
+  ``y_rich``, ``x_cond``, ``extraction_ratio``, the duties and works per
+  kg of basic solution (``q_evap``, ``q_cond``, ``w_turbine``,
+  ``w_pump``) and the temperature profiles of both exchangers
+  (``evap_q`` / ``evap_T``, ``cond_q`` / ``cond_T``). Keys that kept
+  their names (``h_1`` to ``h_10``, ``T_1`` ...) now refer to these
+  states. Removed: the Kalina ``h_7_legacy``, ``h_10_legacy``,
+  ``T_cond_rich``, ``x_poor``, ``x_7``, ``s_1``, ``s_4``, ``s_5``, and
+  the keys of the old two-level Uehara model (``*_HP``, ``*_LP``,
+  ``p_int``, ``T_int``, ``y_rich_int``, ``x_7``, ``x_8``, ``s_1``,
+  ``s_4``, ``s_5``, ``s_9``, ``T_9``).
+- ``enthalpies_entropies`` takes optional ``T_evap`` / ``T_cond`` (a
+  pressure does not fix the state of a mixture), and raises
+  ``ValueError`` for a cycle whose temperatures it cannot derive instead
+  of inverting the ammonia polynomial linearly.
+- ``optimize_kalina_design`` sizes all temperature drops and pinches of
+  one composition and split ratio in one vectorised call and, for the
+  Uehara cycle, also searches the extraction pressure (``extraction_grid``,
+  default ``(0.1, 0.2, 0.3, 0.5)``; the result carries ``extraction``).
+  The default search (56934 designs for Kalina, 227250 for Uehara) takes
+  about 1.5 and 12 minutes on one core; a shorter ``extraction_grid``
+  cuts the Uehara search in proportion.
+- ``evaluate_constraints`` (``otex.optimization``) reads the pinch the
+  plant reaches (new ``DesignResult.pinch_evap`` / ``pinch_cond``) for
+  the mixture cycles, whose separator can sit above the warm-water
+  outlet; the outlet rule it used for every cycle rejected every
+  mixture design.
+- ``SobolAnalysis`` runs its samples in parallel, as the Monte Carlo
+  analysis does (``UncertaintyConfig.parallel`` / ``n_workers``). One
+  sample takes about 0.05 s with closed Rankine, 0.7 s with Kalina and
+  1.8 s with Uehara (each designs the cycle along both exchangers), and
+  the Saltelli scheme asks for ``n_samples * (n_params + 2)`` of them:
+  12288 with the defaults.
+- Performance. A cycle object keeps the states of the design points it
+  has solved, and the design search solves all candidate states of all
+  sites together. The computation of a regional run of 2103 sites over
+  one year with nine designs (synthetic seawater, one core of a machine
+  shared with other jobs) takes about 11 minutes with Kalina, 10 with
+  Uehara and 5.5 with closed Rankine; the wider drop search of this
+  release adds 9 % (closed Rankine) to 24 % (Kalina) to the time of the
+  2-5 K search of before. With the 0.5.3 code the Kalina and Uehara runs
+  had not finished the first of their nine designs after 25 minutes.
 - ``01_quickstart.ipynb``, ``docs/tutorials/quickstart.md`` and the
   ``docs/index.md`` example now set ``dist_shore`` / ``eff_trans`` before
   sizing; the tutorial shows real output; the index example passes

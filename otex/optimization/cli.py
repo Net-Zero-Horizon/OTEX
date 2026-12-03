@@ -68,8 +68,10 @@ Examples:
                              'plant size to avoid extrapolation.')
     parser.add_argument('--dT-min', type=float, default=1.0,
                         help='Lower bound on dT_WW, dT_CW (°C).')
-    parser.add_argument('--dT-max', type=float, default=6.0,
-                        help='Upper bound on dT_WW, dT_CW (°C).')
+    parser.add_argument('--dT-max', type=float, default=None,
+                        help='Upper bound on dT_WW, dT_CW (°C). Default '
+                             f'{DEFAULT_BOUNDS.dT_WW[1]:g} for dT_WW and '
+                             f'{DEFAULT_BOUNDS.dT_CW[1]:g} for dT_CW.')
     parser.add_argument('--depth-min-m', type=float, default=600.0,
                         help='Lower bound on cold-water intake depth (m).')
     parser.add_argument('--depth-max-m', type=float, default=3000.0,
@@ -114,10 +116,12 @@ Examples:
     if year_end is None:
         year_end = year_start
 
+    dT_WW_max = DEFAULT_BOUNDS.dT_WW[1] if args.dT_max is None else args.dT_max
+    dT_CW_max = DEFAULT_BOUNDS.dT_CW[1] if args.dT_max is None else args.dT_max
     bounds = Bounds(
         p_gross=(-args.p_max_MW * 1000.0, -args.p_min_MW * 1000.0),
-        dT_WW=(args.dT_min, args.dT_max),
-        dT_CW=(args.dT_min, args.dT_max),
+        dT_WW=(args.dT_min, dT_WW_max),
+        dT_CW=(args.dT_min, dT_CW_max),
         depth_CW=(args.depth_min_m, args.depth_max_m),
     )
 
@@ -142,7 +146,8 @@ Examples:
     print(f'Cycle: {args.cycle} / Fluid: {args.fluid}')
     print(f'Cost level: {args.cost}')
     print(f'Power bounds: {args.p_min_MW:.0f}-{args.p_max_MW:.0f} MW')
-    print(f'dT bounds: {args.dT_min:.1f}-{args.dT_max:.1f} °C')
+    print(f'dT bounds: warm {args.dT_min:.1f}-{dT_WW_max:.1f} °C, '
+          f'cold {args.dT_min:.1f}-{dT_CW_max:.1f} °C')
     print(f'Depth bounds: {args.depth_min_m:.0f}-{args.depth_max_m:.0f} m\n')
 
     df = run_regional_optimization(

@@ -65,7 +65,7 @@ class TestCycleConfig:
     def test_ammonia_concentration(self):
         """Ammonia concentration should have a default value."""
         config = CycleConfig()
-        assert config.ammonia_concentration == 0.7
+        assert config.ammonia_concentration == 0.95
 
 
 class TestOTEXConfig:

@@ -7,8 +7,8 @@ Supported cycles:
 - Rankine Closed Cycle (original)
 - Rankine Open Cycle (Flash)
 - Rankine Hybrid Cycle (Open-Closed)
-- Kalina Cycle (NH3-H2O mixture)
-- Uehara Cycle (Two-stage with NH3-H2O)
+- Kalina Cycle (NH3-H2O mixture: separator, regenerator, absorber)
+- Uehara Cycle (Kalina loop with turbine extraction and a feed heater)
 
 @author: OTEX Development Team
 """
@@ -247,22 +247,21 @@ class RankineOpenCycle(ThermodynamicCycle):
         Simplified water/steam properties used
         """
 
-        # For open cycle, T_evap is flash temperature, T_cond is condenser temp
-        # These are approximately equal to warm/cold seawater temperatures
+        # T_evap is the saturation temperature of the flash chamber, where
+        # the steam forms; the plant passes T_WW_in - del_T_WW - T_pinch_WW,
+        # so the warm seawater leaves the chamber T_pinch_WW above it.
+        # T_cond is the condensing temperature.
+        #
+        # The steam used to form 3 K below T_evap, on top of the temperature
+        # drop and pinch the plant had already taken off: the plant flashed
+        # 3 K colder than its own design temperature.
+        T_flash = T_evap
 
-        # State 1: Warm seawater inlet (liquid at T_evap)
-        # Simplified: h = cp * T (liquid water)
+        # State 1: liquid water at the flash temperature (simplified:
+        # h = cp * T). The water that flashes leaves this state.
         cp_water = 4.18  # kJ/kg·K (specific heat of water)
         h_1 = cp_water * T_evap
         s_1 = cp_water * np.log((T_evap + 273.15) / 273.15)  # Simplified entropy
-
-        # State 2: After flashing (mixture of liquid and vapor)
-        # Flash occurs at saturation pressure corresponding to flash chamber vacuum
-        # The flash temperature is LOWER than inlet temperature (vacuum chamber)
-
-        # Flash chamber operates at a lower temperature than warm water inlet
-        # Typical flash temperature drop: by ~2-4°C for OTEC applications
-        T_flash = T_evap - 3.0  # Flash at 3°C below warm water inlet
 
         # Latent heat of vaporization at flash temperature (temperature dependent)
         h_fg_flash = 2500 - 2.4 * T_flash  # Approximate kJ/kg at flash temperature
@@ -271,14 +270,11 @@ class RankineOpenCycle(ThermodynamicCycle):
         h_f_flash = cp_water * T_flash
         h_g_flash = h_f_flash + h_fg_flash
 
-        # Flash quality (fraction of vapor produced)
-        # Energy balance: h_inlet = h_f_flash + x * h_fg_flash
-        # x = (h_inlet - h_f_flash) / h_fg_flash
-        # Since h_inlet = cp * T_evap and h_f_flash = cp * T_flash:
-        # x = cp * (T_evap - T_flash) / h_fg_flash
-        quality_flash = np.where(h_fg_flash > 0,
-                                 cp_water * (T_evap - T_flash) / h_fg_flash,
-                                 0)
+        # Fraction of the warm seawater that flashes when it cools by
+        # inputs['del_T_WW'] (3 K if not given). Only calculate_mass_flow
+        # uses it; the plant takes the seawater flow from its heat balance.
+        del_T_WW = inputs.get('del_T_WW', 3.0)
+        quality_flash = np.where(h_fg_flash > 0, cp_water * del_T_WW / h_fg_flash, 0)
         # Typical flash quality for OTEC: 0.5-1.5% (0.005-0.015)
         quality_flash = np.clip(quality_flash, 0.001, 0.02)
 
@@ -333,6 +329,8 @@ class RankineOpenCycle(ThermodynamicCycle):
             'h_4_isen': h_4_isen,
             'x_4_isen': x_4_isen,
             'quality_flash': quality_flash,
+            # Condensate (fresh water) leaving the condenser.
+            'h_cond_out': cp_water * T_cond,
             # Temperatures stored so calculate_heat_transfer can compute
             # the flash latent-heat duty without re-deriving them.
             'T_evap': T_evap,
@@ -471,238 +469,783 @@ class RankineOpenCycle(ThermodynamicCycle):
         return Q_evap, Q_cond
 
 
-class KalinaCycle(ThermodynamicCycle):
+# Points of the working-fluid temperature profiles of the mixture cycles:
+# the boiling part of the evaporator, and the absorber-condenser from its
+# inlet to the bubble point.
+_PROFILE_POINTS = 16
+# The design search of the mixture cycles visits separator and
+# condenser-outlet temperatures on a grid of 1/_NODES_PER_K kelvin, the
+# resolution to which the plant rounds the evaporating and condensing
+# temperatures of the pure fluids.
+_NODES_PER_K = 10
+# Rows a state table keeps before it starts over.
+_TABLE_LIMIT = 400000
+# Stands for "derive this one" (NaN) in the keys of a state table.
+_DERIVE = -1.0e9
+
+
+def _node_temperature(k):
+    """Temperature [°C] of design-search node ``k``."""
+    return np.asarray(k, dtype=float) / _NODES_PER_K
+
+
+def _nearest_node(T):
+    """Design-search node nearest to temperature ``T`` [°C]."""
+    return np.round(np.asarray(T, dtype=float) * _NODES_PER_K)
+
+
+def _interp_rows(x, xp, fp):
+    """``np.interp`` row by row: ``xp`` increases along the last axis of each row."""
+    n = xp.shape[-1]
+    with np.errstate(invalid='ignore'):
+        i = np.clip(np.sum(xp < x[..., None], axis=-1), 1, n - 1)[..., None]
+        x0 = np.take_along_axis(xp, i - 1, -1)[..., 0]
+        x1 = np.take_along_axis(xp, i, -1)[..., 0]
+        f0 = np.take_along_axis(fp, i - 1, -1)[..., 0]
+        f1 = np.take_along_axis(fp, i, -1)[..., 0]
+        w = np.clip(np.where(x1 > x0, (x - x0) / (x1 - x0), 0.0), 0.0, 1.0)
+    return f0 + w * (f1 - f0)
+
+
+class _StateTable:
+    """Solutions of a mixture cycle, kept by the four numbers that define them.
+
+    A row is defined by the separator temperature, the condenser-outlet
+    temperature and the evaporator and condenser pressures. NaN in a
+    temperature or in its pressure means "derive it from the other one".
+    The design search and the hourly operation of a plant visit the same
+    few thousand rows over and over, so each is solved once.
     """
-    Kalina Cycle System 11 (KCS-11) - faithful implementation.
 
-    Single closed loop circulating an NH3-H2O basic solution. Like the
-    Uehara cycle but with a single-stage turbine on the rich-vapor branch.
-    Components in flow order:
+    def __init__(self, solve):
+        self._solve = solve
+        self._row = {}
+        self._data = {}
+        self._size = 0
 
-      1. Absorber (also acts as condenser) - rich vapor from the turbine is
-         absorbed back into the lean liquid, giving the basic solution at
-         p_cond. Heat is rejected to cold seawater.
-      2. Pump - basic liquid p_cond -> p_evap.
-      3. Recuperator - lean liquid (returning from separator) preheats the
-         pumped basic solution before the evaporator. The variable boiling
-         point of the NH3-H2O mixture combined with this regeneration is
-         what gives Kalina its OTEC-relevant efficiency advantage over a
-         pure-NH3 Rankine cycle.
-      4. Evaporator - warm seawater partially boils the basic solution.
-      5. Separator - splits the two-phase mixture into rich vapor (mass
-         fraction f, composition y_rich ~ pure NH3 at OTEC temps) and
-         lean liquid (1-f, composition x_lean = (x_basic - f*y_rich)/(1-f)).
-      6. Turbine - rich vapor expands p_evap -> p_cond, producing work.
-      7. Throttle - lean liquid drops from p_evap to p_cond before entering
-         the absorber (isenthalpic).
+    def rows(self, T_evap, T_cond, p_evap, p_cond):
+        """Row of every element (-1 where the element defines no state)."""
+        arrays = np.broadcast_arrays(*(np.asarray(a, dtype=float)
+                                       for a in (T_evap, T_cond, p_evap, p_cond)))
+        shape = arrays[0].shape
+        keys = np.stack([a.ravel() for a in arrays], axis=1)
+        missing_value = np.isnan(keys)
+        defined = (~(missing_value[:, 0] & missing_value[:, 2])
+                   & ~(missing_value[:, 1] & missing_value[:, 3])
+                   & np.all(np.isfinite(keys) | missing_value, axis=1))
+        keys = np.where(missing_value, _DERIVE, keys)
+        result = np.full(keys.shape[0], -1, dtype=np.intp)
+        if not np.any(defined):
+            return result.reshape(shape)
 
-    State indices:
-       1: basic liquid out of absorber (p_cond, x_basic)
-       2: basic liquid after pump (p_evap, x_basic)
-       3: basic liquid after recuperator (preheated, p_evap, x_basic)
-       4: two-phase basic at evaporator outlet (T_evap, p_evap, separator
-          inlet)
-       5: rich vapor at separator (T_evap, p_evap, y_rich)
-       6: lean liquid at separator (T_evap, p_evap, x_lean)
-       7: rich vapor after turbine (p_cond, y_rich, two-phase)
-       8: lean liquid after recuperator (cooled, p_evap)
-       9: lean liquid after throttle to p_cond (h_9 = h_8)
+        # The distinct rows: a lexicographic sort of the columns is five
+        # times as fast as ``np.unique(axis=0)``, which sorts rows as bytes.
+        keys = keys[defined]
+        order = np.lexsort(keys.T[::-1])
+        ordered = keys[order]
+        first = np.empty(len(ordered), dtype=bool)
+        first[0] = True
+        first[1:] = np.any(ordered[1:] != ordered[:-1], axis=1)
+        distinct = ordered[first]
+        inverse = np.empty(len(ordered), dtype=np.intp)
+        inverse[order] = np.cumsum(first) - 1
+        found = np.fromiter((self._row.get(row.tobytes(), -1) for row in distinct),
+                            dtype=np.intp, count=len(distinct))
+        new = np.flatnonzero(found < 0)
+        if new.size:
+            if self._size + new.size > _TABLE_LIMIT:
+                self._row, self._data, self._size = {}, {}, 0
+                new = np.arange(len(distinct))
+            solved = self._solve(*(np.where(column == _DERIVE, np.nan, column)
+                                   for column in distinct[new].T))
+            for name, values in solved.items():
+                values = np.asarray(values, dtype=float)
+                if values.ndim == 0:
+                    values = np.full(new.size, float(values))
+                self._data[name] = (values.copy() if name not in self._data
+                                    else np.concatenate([self._data[name], values]))
+            found[new] = np.arange(self._size, self._size + new.size)
+            self._size += new.size
+            for row, index in zip(distinct[new], found[new]):
+                self._row[row.tobytes()] = index
+        result[defined] = found[inverse]
+        return result.reshape(shape)
 
-    Tunable parameters (passed via inputs dict):
-        - 'kalina_split_ratio'  (default 0.30): fraction of basic mass flow
-          that vaporises in the evaporator (separator vapor fraction).
-        - 'kalina_regen_approach_K' (default 5.0): minimum temperature
-          difference at the cold end of the recuperator.
+    def column(self, name):
+        """All the rows of one quantity."""
+        return self._data[name]
 
-    The previous implementation (KCS-11 stub) used hard-coded approach
-    temperatures, an inconsistent x_lean formula independent of the split
-    ratio, and a "ghost" second pump (h_4 = h_3). It still hit the
-    literature efficiency band by coincidence; this rewrite makes the
-    mass balance and energy balance hold exactly so derived quantities
-    (mass flows, heat duties, sizing) are physically meaningful.
+    def take(self, rows, names=None):
+        """The quantities ``names`` (all by default) at ``rows``; NaN where a row is -1."""
+        if not self._data:
+            # Nothing was ever solved: learn the quantities from a row that
+            # defines no state.
+            self._data = {name: np.asarray(v, dtype=float)[:0] for name, v in
+                          self._solve(*(np.full(1, np.nan),) * 4).items()}
+        rows = np.asarray(rows)
+        valid = rows >= 0
+        out = {}
+        for name in (self._data if names is None else names):
+            column = self._data[name]
+            if column.shape[0] == 0:
+                out[name] = np.full(rows.shape + column.shape[1:], np.nan)
+                continue
+            values = column[np.where(valid, rows, 0)]
+            mask = valid.reshape(valid.shape + (1,) * (column.ndim - 1))
+            out[name] = np.where(mask, values, np.nan)
+        return out
+
+
+class _AbsorptionCycle(ThermodynamicCycle):
+    """
+    Ammonia-water cycles: Kalina (KCS-11 type) and Uehara.
+
+    Streams and states follow Uehara, Ikegami & Nishida (1998), Trans.
+    JSME B 64(624), 2750-2755, Fig. 1. The basic solution has NH3 mass
+    fraction ``x_basic`` (state 5):
+
+      2 -> 3   pump, condenser outlet to evaporator pressure
+      3 -> 4   regenerator: the lean liquid from the separator preheats it
+      4 -> 5   evaporator: warm seawater boils part of it
+      5 -> 6+7 separator: rich vapour 6 (mass fraction ``split_ratio`` of
+               the flow) and lean liquid 7
+      6 -> 10  turbine, to the condenser pressure
+      7 -> 8   regenerator (hot side), 8 -> 9 throttle to the condenser pressure
+      9 + 10 -> 1  absorber: the lean liquid takes up the turbine exhaust
+      1 -> 2   condenser: cold seawater cools the mixture to the bubble point
+
+    :class:`UeharaCycle` adds the extraction between two turbine stages
+    and a feed heater (states 11, 13 and 15).
+
+    Where the working fluid sits relative to the seawater
+    -----------------------------------------------------
+    A mixture boils and condenses over a temperature range. The plant
+    sizes the evaporator and the condenser along the temperature profiles
+    of both streams (:mod:`otex.plant.heat_exchangers`): the working fluid
+    may follow the seawater in counter-flow, and the pinch point is where
+    the two profiles come closest, not necessarily at an end.
+    :meth:`glide_design` finds the highest separator temperature and the
+    lowest condenser-outlet temperature that keep both pinches.
+
+    ``T_evap`` in this class is the separator temperature (state 5, the
+    hottest point of the loop) and ``T_cond`` the condenser outlet
+    (state 2, the coldest). The split ratio is a design choice: with a
+    separator temperature it fixes the evaporator pressure, the pressure
+    at which that fraction of the solution is vapour. The condenser holds
+    the bubble pressure of the solution at ``T_cond``.
+
+    Properties come from :class:`otex.core.mixtures.AmmoniaWaterMixture`.
+    """
+
+    # Keys of the inputs dict, set by the subclasses.
+    _SPLIT_KEY = None
+    _SPLIT_DEFAULT = None
+    _APPROACH_KEY = None
+
+    def __init__(self, label, ammonia_concentration):
+        from .mixtures import AmmoniaWaterMixture
+
+        if not 0.0 < ammonia_concentration < 1.0:
+            raise ValueError(
+                f"ammonia_concentration must lie strictly between 0 and 1, got "
+                f"{ammonia_concentration}."
+            )
+        mixture_fluid = AmmoniaWaterMixture()
+        super().__init__(f'{label} (NH3 {ammonia_concentration:.0%})', mixture_fluid)
+        self.x_basic = float(ammonia_concentration)  # basic solution, mass fraction
+        self.mixture = mixture_fluid
+        self._tables = {}
+
+    # ------------------------------------------------------------------
+    # Parameters
+    # ------------------------------------------------------------------
+
+    def split_ratio(self, inputs):
+        """Design mass fraction of the basic solution that leaves the separator as vapour."""
+        f = float(inputs.get(self._SPLIT_KEY, self._SPLIT_DEFAULT))
+        if not 0.0 < f < 1.0:
+            raise ValueError(
+                f"inputs['{self._SPLIT_KEY}'] must lie strictly between 0 and 1, got {f}."
+            )
+        return f
+
+    def _parameters(self, inputs):
+        """Everything besides temperatures and pressures the states depend on."""
+        approach = float(inputs.get(self._APPROACH_KEY, 5.0))
+        if approach < 0.0:
+            raise ValueError(f"inputs['{self._APPROACH_KEY}'] must not be negative, got {approach}.")
+        return {
+            # The composition is read here, not in the solver: ``x_basic``
+            # may change on an existing cycle object, and the state tables
+            # are kept per set of parameters.
+            'x_basic': self.x_basic,
+            'split': self.split_ratio(inputs),
+            'eff_turb': float(inputs.get('eff_isen_turb', 0.82)),
+            'eff_pump': float(inputs.get('eff_isen_pump', 0.80)),
+            'approach': approach,
+        }
+
+    def state_table(self, inputs):
+        """The :class:`_StateTable` of this cycle for the parameters in ``inputs``."""
+        parameters = self._parameters(inputs)
+        key = tuple(sorted(parameters.items()))
+        table = self._tables.get(key)
+        if table is None:
+            if len(self._tables) >= 64:
+                self._tables.clear()
+            table = self._tables[key] = _StateTable(
+                lambda *columns: self._solve(*columns, parameters))
+        return table
+
+    # ------------------------------------------------------------------
+    # States
+    # ------------------------------------------------------------------
+
+    def calculate_cycle_states(self, T_evap, T_cond, p_evap, p_cond, inputs):
+        """States of the loop.
+
+        ``T_evap`` is the separator temperature and ``T_cond`` the
+        condenser outlet [°C]; ``p_evap`` and ``p_cond`` the two pressures
+        [bar]. Give either the separator temperature or the evaporator
+        pressure (NaN for the other), and either the condenser-outlet
+        temperature or the condenser pressure; with both, the split ratio
+        follows from the separator state and the condenser outlet may be
+        sub-cooled. A combination that cannot run returns NaN: no vapour
+        or no liquid in the separator, a condenser outlet that is not
+        liquid, no pressure drop across the turbine.
+        """
+        table = self.state_table(inputs)
+        rows = table.rows(T_evap, T_cond, p_evap, p_cond)
+        states = table.take(rows)
+        if np.ndim(rows) == 0:
+            states = {key: (_to_scalar(value) if np.ndim(value) == 0 else value)
+                      for key, value in states.items()}
+        states['x_basic'] = self.x_basic
+        return states
+
+    def design_pressures(self, T_evap, T_cond, inputs):
+        """Evaporator and condenser pressures [bar] for a separator and a condenser-outlet temperature."""
+        states = self.calculate_cycle_states(T_evap, T_cond, np.nan, np.nan, inputs)
+        return states['p_evap'], states['p_cond']
+
+    def _solve(self, T_evap, T_cond, p_evap, p_cond, parameters):
+        mix, z = self.mixture, parameters['x_basic']
+        f = parameters['split']
+        T_evap, T_cond, p_evap, p_cond = (np.array(a, dtype=float)
+                                          for a in (T_evap, T_cond, p_evap, p_cond))
+
+        with np.errstate(all='ignore'):
+            # Separator (5): the split ratio gives the pressure for a
+            # temperature, or the temperature for a pressure.
+            derive = np.isnan(p_evap) & np.isfinite(T_evap)
+            if np.any(derive):
+                p_evap[derive] = mix.flash_pressure(T_evap[derive], z, f)
+            derive = np.isnan(T_evap) & np.isfinite(p_evap)
+            if np.any(derive):
+                T_evap[derive] = mix.flash_temperature(p_evap[derive], z, f)
+            V, x_lean, y = (np.asarray(v, dtype=float) for v in mix.flash(T_evap, p_evap, z))
+            h_6 = mix.enthalpy_vapor(T_evap, p_evap, y)
+            s_6 = mix.entropy_vapor(T_evap, p_evap, y)
+            h_7 = mix.enthalpy_liquid(T_evap, p_evap, x_lean)
+            s_7 = mix.entropy_liquid(T_evap, p_evap, x_lean)
+            h_5 = V * h_6 + (1.0 - V) * h_7
+
+            low = self._low_pressure_side(T_evap, T_cond, p_evap, p_cond, V, y, h_6, s_6,
+                                          parameters)
+            T_cond, p_cond, w_c, omega = low['T_2'], low['p_cond'], low['w_cond'], low['omega']
+
+            # Regenerator: the lean liquid cools to ``approach`` above the
+            # solution that enters the cold side (3), which takes up its heat.
+            T_8 = np.minimum(low['T_3'] + parameters['approach'], T_evap)
+            h_8 = mix.enthalpy_liquid(T_8, p_evap, x_lean)
+            s_8 = mix.entropy_liquid(T_8, p_evap, x_lean)
+            h_4 = low['h_3'] + (1.0 - V) * (h_7 - h_8)
+
+            # Absorber: the throttled lean liquid (9) takes up the turbine
+            # exhaust (10) adiabatically; the condenser takes the heat out.
+            h_9 = h_8
+            h_1 = ((V - omega) * low['h_10'] + (1.0 - V) * h_9) / (1.0 - omega)
+
+            q_evap = h_5 - h_4                      # per kg of basic solution
+            q_cond = (1.0 - omega) * (low['h_2'] - h_1)
+
+            evap_q, evap_T, T_4, T_bubble = self._evaporator_profile(
+                T_evap, p_evap, z, h_4, h_5)
+            cond_q, cond_T, T_1, T_dew_side = self._condenser_profile(
+                T_cond, p_cond, w_c, low['h_2'], h_1)
+
+            runs = ((V > 0.0) & (V < 1.0) & (p_evap > p_cond) & low['runs']
+                    & (q_evap > 0.0) & (q_cond < 0.0) & (T_1 > T_cond)
+                    & np.isfinite(low['w_turbine']) & np.all(np.isfinite(evap_T), axis=-1)
+                    & np.all(np.isfinite(cond_T), axis=-1))
+        nan = np.where(runs, 0.0, np.nan)
+
+        states = {
+            'T_evap': T_evap, 'T_cond': T_cond, 'p_evap': p_evap, 'p_cond': p_cond,
+            'split_ratio': V, 'x_lean': x_lean, 'y_rich': y, 'x_cond': w_c,
+            'extraction_ratio': omega,
+            'h_1': h_1, 'T_1': T_1,
+            'h_4': h_4, 'T_4': T_4, 'T_bubble_evap': T_bubble,
+            'h_5': h_5, 'h_6': h_6, 's_6': s_6, 'h_7': h_7, 's_7': s_7,
+            'h_8': h_8, 's_8': s_8, 'T_8': T_8, 'h_9': h_9,
+            'w_turbine': low['w_turbine'], 'w_pump': low['w_pump'],
+            'q_evap': q_evap, 'q_cond': q_cond,
+        }
+        for key, value in low.items():
+            if key.startswith(('h_', 's_', 'T_', 'p_')) and key not in states:
+                states[key] = value
+        states = {key: np.asarray(value, dtype=float) + nan for key, value in states.items()}
+        nan_rows = nan[:, None] if np.ndim(nan) else nan
+        states.update(evap_q=evap_q + nan_rows, evap_T=evap_T + nan_rows,
+                      cond_q=cond_q + nan_rows, cond_T=cond_T + nan_rows)
+        return states
+
+    def _low_pressure_side(self, T_evap, T_cond, p_evap, p_cond, V, y, h_6, s_6, parameters):
+        """Turbine, condenser outlet and pump(s); see the subclasses."""
+        raise NotImplementedError
+
+    def _condenser_outlet(self, T_cond, p_cond, w_c):
+        """Condenser outlet temperature and pressure: the bubble point when one is not given."""
+        mix = self.mixture
+        T_cond = np.where(np.isnan(T_cond), mix.saturation_temperature(p_cond, w_c), T_cond)
+        p_cond = np.where(np.isnan(p_cond), mix.saturation_pressure(T_cond, w_c), p_cond)
+        return T_cond, p_cond
+
+    def _liquid_temperature(self, h, T_near, p, x):
+        """Temperature [°C] of a liquid of enthalpy ``h`` a little above ``T_near``."""
+        mix = self.mixture
+        cp = mix.enthalpy_liquid(T_near + 0.5, p, x) - mix.enthalpy_liquid(T_near - 0.5, p, x)
+        return T_near + (h - mix.enthalpy_liquid(T_near, p, x)) / cp
+
+    def _pump(self, h_in, T_in, p_in, p_out, x, eff_pump):
+        """Enthalpy and temperature after pumping a liquid from ``p_in`` to ``p_out``."""
+        rho = self.mixture.density_liquid(T_in, p_in, x)
+        h_out = h_in + (p_out - p_in) * 100.0 / (rho * eff_pump)
+        return h_out, self._liquid_temperature(h_out, T_in, p_out, x)
+
+    def _expand(self, p_out, y, h_in, s_in, T_in, eff_turb):
+        """Enthalpy of the rich vapour after a turbine stage down to ``p_out``."""
+        ideal = self.mixture.state_at_entropy(p_out, y, s_in, T_max=T_in)
+        return h_in - eff_turb * (h_in - ideal['h'])
+
+    def _evaporator_profile(self, T_evap, p_evap, z, h_in, h_out):
+        """Working-fluid temperature against the fraction of the evaporator duty.
+
+        The solution enters as a liquid (or already boiling, if the
+        regenerator takes it past the bubble point) and leaves at the
+        separator. Returns fractions and temperatures with
+        ``_PROFILE_POINTS + 1`` points, the inlet temperature and the
+        bubble temperature.
+        """
+        mix = self.mixture
+        T_bubble = mix.saturation_temperature(p_evap, z)
+        h_bubble = mix.enthalpy_liquid(T_bubble, p_evap, z)
+        steps = np.linspace(0.0, 1.0, _PROFILE_POINTS)
+        T_boil = T_bubble[:, None] + (T_evap - T_bubble)[:, None] * steps
+        h_boil = mix._total_properties(T_boil, p_evap[:, None], z)[0]
+        h_boil[:, 0], h_boil[:, -1] = h_bubble, h_out
+
+        # A liquid inlet heats along a straight line to the bubble point.
+        T_liquid = self._liquid_temperature(h_in, T_bubble, p_evap, z)
+        T_in = np.where(h_in <= h_bubble, T_liquid, _interp_rows(h_in, h_boil, T_boil))
+        above = h_boil > h_in[:, None]
+        h = np.concatenate([h_in[:, None], np.where(above, h_boil, h_in[:, None])], axis=1)
+        T = np.concatenate([T_in[:, None], np.where(above, T_boil, T_in[:, None])], axis=1)
+        q = (h - h_in[:, None]) / (h_out - h_in)[:, None]
+        return q, T, T_in, T_bubble
+
+    def _condenser_profile(self, T_out, p_cond, w_c, h_out, h_in):
+        """Working-fluid temperature against the fraction of the condenser duty.
+
+        From the condenser outlet (``q = 0``: liquid at ``T_out``, the
+        bubble point or below it) to the absorber outlet (``q = 1``:
+        the mixture of turbine exhaust and lean liquid, at equilibrium).
+        Returns fractions and temperatures with ``_PROFILE_POINTS + 1``
+        points, the inlet temperature and the bubble temperature.
+        """
+        mix = self.mixture
+        T_bubble = mix.saturation_temperature(p_cond, w_c)
+        T_in = mix.state_at_enthalpy(p_cond, w_c, h_in)['T']
+        steps = np.linspace(0.0, 1.0, _PROFILE_POINTS)
+        T_cool = T_bubble[:, None] + (T_in - T_bubble)[:, None] * steps
+        h_cool = mix._total_properties(T_cool, p_cond[:, None], w_c[:, None])[0]
+        h_cool[:, -1] = h_in
+        h = np.concatenate([h_out[:, None], np.maximum(h_cool, h_out[:, None])], axis=1)
+        T = np.concatenate([T_out[:, None], T_cool], axis=1)
+        q = (h - h_out[:, None]) / (h_in - h_out)[:, None]
+        return q, T, T_in, T_bubble
+
+    # ------------------------------------------------------------------
+    # Design
+    # ------------------------------------------------------------------
+
+    def glide_design(self, T_WW_in, T_CW_in, del_T_WW, del_T_CW, pinch_WW, pinch_CW, inputs,
+                     p_evap=None, p_cond=None):
+        """Design point that keeps the pinch along both heat exchangers.
+
+        The warm seawater enters at ``T_WW_in`` and leaves ``del_T_WW``
+        colder; the cold seawater enters at ``T_CW_in`` and leaves
+        ``del_T_CW`` warmer [°C or K]. The design takes the highest
+        separator temperature at which the working fluid stays at least
+        ``pinch_WW`` below the warm seawater everywhere in the evaporator,
+        and the lowest condenser-outlet temperature at which it stays at
+        least ``pinch_CW`` above the cold seawater everywhere in the
+        condenser. The two depend on each other (through the regenerator
+        and the turbine exhaust); they are found in turn until neither
+        changes, on a grid of 0.1 K, always on the side that keeps the
+        pinch.
+
+        ``p_evap`` / ``p_cond`` [bar] fix a pressure instead. The
+        separator temperature then follows from the split ratio, the
+        condenser outlet is the bubble point, and a pinch below the target
+        raises ``ValueError``.
+
+        Returns the states of :meth:`calculate_cycle_states` with the shape
+        of the broadcast inputs, plus ``pinch_evap`` and ``pinch_cond``, the
+        smallest temperature differences [K] in each exchanger. NaN where
+        no design runs.
+        """
+        table = self.state_table(inputs)
+        arrays = np.broadcast_arrays(*(np.asarray(v, dtype=float) for v in
+                                       (T_WW_in, T_CW_in, del_T_WW, del_T_CW, pinch_WW, pinch_CW)))
+        shape = arrays[0].shape
+        T_WW, T_CW, dT_WW, dT_CW, pin_WW, pin_CW = (a.ravel() for a in arrays)
+        n = T_WW.size
+
+        def given(pressure):
+            if pressure is None:
+                return np.full(n, np.nan)
+            return np.broadcast_to(np.asarray(pressure, dtype=float), shape).ravel().copy()
+
+        P_evap, P_cond = given(p_evap), given(p_cond)
+        free_evap, free_cond = p_evap is None, p_cond is None
+
+        def states_at(idx, k, j, names):
+            T_e = _node_temperature(k) if free_evap else np.nan
+            T_c = _node_temperature(j) if free_cond else np.nan
+            rows = table.rows(T_e, T_c, P_evap[idx], P_cond[idx])
+            return table.take(rows, names)
+
+        def evap_pinch(idx, k, j):
+            s = states_at(idx, k, j, ('evap_q', 'evap_T'))
+            T_sw = T_WW[idx, None] - dT_WW[idx, None] * (1.0 - s['evap_q'])
+            return np.min(T_sw - s['evap_T'], axis=-1)
+
+        def cond_pinch(idx, k, j):
+            s = states_at(idx, k, j, ('cond_q', 'cond_T'))
+            T_sw = T_CW[idx, None] + dT_CW[idx, None] * s['cond_q']
+            return np.min(s['cond_T'] - T_sw, axis=-1)
+
+        tol = 1e-9
+        # The separator is at least as warm as an isothermal evaporator
+        # allows and colder than the seawater inlet minus the pinch; the
+        # condenser outlet is at most as warm as an isothermal condenser
+        # and warmer than the seawater inlet plus the pinch.
+        k_lo = _nearest_node(T_WW - dT_WW - pin_WW)
+        k_hi = np.maximum(np.floor((T_WW - pin_WW) * _NODES_PER_K + tol), k_lo)
+        j_hi = _nearest_node(T_CW + dT_CW + pin_CW)
+        j_lo = np.minimum(np.ceil((T_CW + pin_CW) * _NODES_PER_K - tol), j_hi)
+
+        k = k_lo.copy()
+        j = j_hi.copy()
+        everyone = np.arange(n)
+        for _ in range(12):
+            k_new, j_new = k, j
+            if free_evap:
+                k_new = _scan(lambda idx, kk: evap_pinch(idx, kk, j[idx]) >= pin_WW[idx] - tol,
+                              k_lo, k_hi, upward=True)
+            if free_cond:
+                j_new = _scan(lambda idx, jj: cond_pinch(idx, k_new[idx], jj) >= pin_CW[idx] - tol,
+                              j_hi, j_lo, upward=False)
+            settled = np.array_equal(k_new, k, equal_nan=True) and np.array_equal(j_new, j, equal_nan=True)
+            k, j = k_new, j_new
+            if settled:
+                break
+
+        names = None
+        result = states_at(everyone, k, j, names)
+        result['pinch_evap'] = evap_pinch(everyone, k, j)
+        result['pinch_cond'] = cond_pinch(everyone, k, j)
+
+        for fixed, name, target, label, key in (
+                (not free_evap, 'pinch_evap', pin_WW, 'p_evap_design', 'p_evap'),
+                (not free_cond, 'pinch_cond', pin_CW, 'p_cond_design', 'p_cond')):
+            if not fixed:
+                continue
+            short = np.where(np.isfinite(result[name]), target - result[name], np.nan)
+            if np.any(short > 1e-6) or np.all(np.isnan(result[name])):
+                worst = int(np.nanargmax(short)) if np.any(np.isfinite(short)) else 0
+                raise ValueError(
+                    "inputs['{}'] = {:.4g} bar leaves a pinch of {:.3g} K in the {} "
+                    "(target {:.3g} K): the working fluid comes too close to the seawater, "
+                    "or the cycle does not run at that pressure.".format(
+                        label, float(np.ravel(result[key])[worst]),
+                        float(result[name][worst]),
+                        'evaporator' if key == 'p_evap' else 'condenser', float(target[worst])))
+
+        out = {}
+        for key, value in result.items():
+            value = np.asarray(value)
+            out[key] = value.reshape(shape + value.shape[1:])
+        out['x_basic'] = self.x_basic
+        return out
+
+    # ------------------------------------------------------------------
+    # Flows and duties of a plant of given gross power
+    # ------------------------------------------------------------------
+
+    def calculate_mass_flow(self, p_gross, states):
+        """Mass flows [kg/s] for a gross turbine power ``p_gross`` [kW, negative].
+
+        ``m_basic`` through the evaporator, ``m_rich`` into the turbine,
+        ``m_lean`` back from the separator, ``m_cond`` through the
+        condenser (less than ``m_basic`` by the extraction of the Uehara
+        cycle).
+        """
+        m_basic = -p_gross / states['w_turbine']
+        V = states['split_ratio']
+        omega = states['extraction_ratio']
+        return {
+            'm_basic': m_basic,
+            'm_rich': V * m_basic,
+            'm_lean': (1.0 - V) * m_basic,
+            'm_extraction': omega * m_basic,
+            'm_cond': (1.0 - omega) * m_basic,
+        }
+
+    def calculate_heat_transfer(self, m_flows, states):
+        """Evaporator duty, condenser duty (heat rejected, positive) and regenerator duty [kW]."""
+        m_basic = m_flows['m_basic']
+        Q_evap = m_basic * states['q_evap']
+        Q_cond = -m_basic * states['q_cond']
+        Q_regen = m_flows['m_lean'] * (states['h_7'] - states['h_8'])
+        return Q_evap, Q_cond, Q_regen
+
+    def calculate_pump_power(self, m_flows, states, inputs):
+        """Power of the working-fluid pump(s) [kW]."""
+        return m_flows['m_basic'] * states['w_pump'] / inputs.get('eff_pump_NH3_mech', 0.95)
+
+
+def _scan(test, start, stop, upward):
+    """Last node from ``start`` towards ``stop`` before ``test`` first fails, element by element.
+
+    ``test(idx, nodes)`` checks the elements ``idx``; it is taken to hold at
+    ``start``. All the candidate nodes are checked in one call: the cycle
+    states behind them are solved together, which costs far less than one
+    node at a time.
+    """
+    start = np.asarray(start, dtype=float)
+    stop = np.asarray(stop, dtype=float)
+    result = start.copy()
+    ok = np.isfinite(start) & np.isfinite(stop)
+    span = np.where(ok, np.abs(stop - start), 0.0)
+    width = int(np.max(span, initial=0.0)) + 1
+    if width == 1:
+        return result
+    step = 1.0 if upward else -1.0
+    nodes = start[:, None] + step * np.arange(width)[None, :]
+    # Column 0 is ``start``; the extra last column always fails, so every
+    # element has a first failure.
+    holds = np.zeros((start.size, width + 1), dtype=bool)
+    holds[:, 0] = True
+    rows, columns = np.nonzero(ok[:, None] & (np.arange(width)[None, :] >= 1)
+                               & (np.arange(width)[None, :] <= span[:, None]))
+    if rows.size:
+        holds[rows, columns] = test(rows, nodes[rows, columns])
+    first_failure = np.argmax(~holds, axis=1)
+    return np.where(ok, start + step * (first_failure - 1), start)
+
+
+class KalinaCycle(_AbsorptionCycle):
+    """
+    Kalina cycle for OTEC (KCS-11 type, as in Uehara et al. 1998, Table 2).
+
+    The loop of :class:`_AbsorptionCycle` with one turbine stage and one
+    pump. States (Uehara et al. 1998 numbering):
+
+       1  absorber outlet = condenser inlet (two-phase, p_cond)
+       2  condenser outlet, liquid at the bubble point (T_cond, p_cond)
+       3  pump outlet (p_evap)
+       4  regenerator outlet = evaporator inlet
+       5  evaporator outlet = separator inlet (T_evap, p_evap)
+       6  rich vapour from the separator
+       7  lean liquid from the separator
+       8  lean liquid after the regenerator
+       9  lean liquid after the throttle (h_9 = h_8)
+      10  turbine outlet (p_cond)
+
+    Tunable parameters (inputs dict):
+        - 'kalina_split_ratio' (default ``_SPLIT_DEFAULT``): mass fraction of
+          the basic solution that leaves the separator as vapour.
+        - 'kalina_regen_approach_K' (default 5.0): temperature difference at
+          the cold end of the regenerator.
 
     References:
         Kalina, A. I. (1984). Combined-Cycle System with Novel Bottoming
             Cycle. ASME J. Eng. Gas Turbines Power 106(4), 737-742.
-        Bombarda, P., Invernizzi, C. M., Pietra, C. (2010). Heat recovery
-            from Diesel engines: A thermodynamic comparison between Kalina
-            and ORC cycles. Appl. Therm. Eng. 30, 212-219.
+        Uehara, H., Ikegami, Y., Nishida, T. (1998). Performance analysis
+            of OTEC system using a cycle with absorption and extraction
+            processes. Trans. JSME B 64(624), 2750-2755.
     """
 
-    def __init__(self, ammonia_concentration=0.7):
-        """
-        Args:
-            ammonia_concentration: Basic solution NH3 mass fraction (0.6-0.9 typical)
-        """
-        from .mixtures import AmmoniaWaterMixture
+    _SPLIT_KEY = 'kalina_split_ratio'
+    # Boiling 70 % of the default 95 % solution spreads the glide over
+    # about 4 K, close to what the seawater gives up. Over warm water at
+    # 22-30 degC and cold water at 4.5-6.5 degC (seawater drops chosen for
+    # the lowest LCOE, 1 K pinches, default costs) this pair comes within
+    # 1.5 % of the lowest LCOE over composition and split ratio at every
+    # site. Pairs with more glide (94 % and 0.70, 95 % and 0.75) do 0.5-0.9 %
+    # better on average at 26-29 degC but 11-26 % worse at 22 degC warm and
+    # 6.5 degC cold water, where the glide outgrows the seawater. At 0.30
+    # the glide is under 1 K and the plant costs 4.5 % more than the
+    # ammonia Rankine plant.
+    _SPLIT_DEFAULT = 0.70
+    _APPROACH_KEY = 'kalina_regen_approach_K'
 
-        # Kalina uses NH3-H2O mixture, not single-component fluid
-        mixture_fluid = AmmoniaWaterMixture()
+    def __init__(self, ammonia_concentration=0.95):
+        super().__init__('Kalina', ammonia_concentration)
 
-        super().__init__(f'Kalina (NH3 {ammonia_concentration:.0%})', mixture_fluid)
-        self.x_basic = ammonia_concentration  # Basic solution concentration
-        self.mixture = mixture_fluid
-
-    def calculate_cycle_states(self, T_evap, T_cond, p_evap, p_cond, inputs):
-        """Faithful KCS-11 state calculation. See class docstring."""
-        # ----- topology parameters -----
-        f = inputs.get('kalina_split_ratio', 0.30)
-        f = float(np.clip(f, 0.05, 0.45))
-        dT_app_regen = inputs.get('kalina_regen_approach_K', 5.0)
-        eff_pump = inputs.get('eff_isen_pump', 0.80)
-        eff_turb = inputs.get('eff_isen_turb', 0.82)
-        rho = inputs.get('rho_NH3', 640)
-
-        # ----- compositions -----
-        # Rich vapor in equilibrium with basic-solution liquid at separator.
-        y_rich = self.mixture.vapor_liquid_equilibrium(T_evap, p_evap, self.x_basic)
-        # Lean composition from separator mass balance (closes exactly):
-        #   x_basic = f * y_rich + (1 - f) * x_lean
-        x_lean = (self.x_basic - f * y_rich) / (1.0 - f)
-        x_lean = np.clip(x_lean, 0.0, self.x_basic)
-
-        # ===== State 1: basic liquid out of absorber (p_cond, x_basic) =====
-        h_1 = self.mixture.enthalpy_liquid(T_cond, p_cond, self.x_basic)
-        s_1 = self.mixture.entropy_liquid(T_cond, p_cond, self.x_basic)
-
-        # ===== State 2: basic liquid after pump (p_evap, x_basic) =========
-        # h_2 = h_1 + v * (p_evap - p_cond) / eff_pump,  v = 1/rho [m3/kg].
-        # bar -> J/kg via x100, then -> kJ/kg via /1000  =>  factor 100/rho.
-        h_2 = h_1 + (p_evap - p_cond) * 100.0 / (rho * eff_pump)
-        s_2 = s_1
-        T_2 = T_cond + 0.5
-
-        # ===== State 5: rich vapor at separator ===========================
-        h_5 = self.mixture.enthalpy_vapor(T_evap, p_evap, y_rich)
-        s_5 = self.mixture.entropy_vapor(T_evap, p_evap, y_rich)
-
-        # ===== State 6: lean liquid at separator ==========================
-        h_6 = self.mixture.enthalpy_liquid(T_evap, p_evap, x_lean)
-        s_6 = self.mixture.entropy_liquid(T_evap, p_evap, x_lean)
-
-        # ===== State 4: two-phase basic at separator inlet ================
-        # Lever rule per kg of basic solution.
-        h_4 = f * h_5 + (1.0 - f) * h_6
-        s_4 = f * s_5 + (1.0 - f) * s_6
-
-        # ===== State 8: lean liquid after recuperator (cooled) ============
-        # Cold-end approach: lean exit ≥ basic inlet to the recuperator.
-        T_8 = T_2 + dT_app_regen
-        T_8_arr = np.minimum(np.atleast_1d(T_8), np.atleast_1d(T_evap))
-        T_8 = _to_scalar(T_8_arr) if np.isscalar(T_2) else T_8_arr
-        h_8 = self.mixture.enthalpy_liquid(T_8, p_evap, x_lean)
-        s_8 = self.mixture.entropy_liquid(T_8, p_evap, x_lean)
-
-        # ===== State 3: basic liquid after recuperator (preheated) ========
-        # Energy balance per kg of basic solution:
-        #   m_basic * (h_3 - h_2) = m_lean * (h_6 - h_8)
-        h_3 = h_2 + (1.0 - f) * (h_6 - h_8)
-        # Cap at the bubble enthalpy of the basic solution at p_evap so the
-        # recuperator does not flash the stream.
-        h_basic_bubble = self.mixture.enthalpy_liquid(T_evap, p_evap, self.x_basic)
-        h_3 = np.minimum(np.atleast_1d(h_3), np.atleast_1d(h_basic_bubble))
-        if np.isscalar(h_2):
-            h_3 = _to_scalar(h_3)
-
-        # ===== State 7: rich vapor after turbine (p_cond, two-phase) ======
-        # Isentropic expansion from state 5 to p_cond using the rich-vapor
-        # saturation envelope. Saturation T at p_cond for rich composition.
-        p_cond_arr = np.atleast_1d(p_cond)
-        y_rich_arr_c = np.broadcast_to(np.atleast_1d(y_rich), p_cond_arr.shape)
-        T_cond_rich_flat = np.array([
-            self.mixture.saturation_temperature(p, y)
-            for p, y in zip(p_cond_arr.ravel(), y_rich_arr_c.ravel())
-        ])
-        T_cond_rich = T_cond_rich_flat.reshape(p_cond_arr.shape)
-        if np.isscalar(p_cond):
-            T_cond_rich = _to_scalar(T_cond_rich)
-        h_7_liq = self.mixture.enthalpy_liquid(T_cond_rich, p_cond, y_rich)
-        h_7_vap = self.mixture.enthalpy_vapor(T_cond_rich, p_cond, y_rich)
-        s_7_liq = self.mixture.entropy_liquid(T_cond_rich, p_cond, y_rich)
-        s_7_vap = self.mixture.entropy_vapor(T_cond_rich, p_cond, y_rich)
-        ds_7 = s_7_vap - s_7_liq
-        ds_7 = np.where(np.abs(ds_7) < 1e-9, 1e-9, ds_7)
-        x_7_isen = np.clip((s_5 - s_7_liq) / ds_7, 0.0, 1.0)
-        h_7_isen = h_7_liq + x_7_isen * (h_7_vap - h_7_liq)
-        h_7 = h_5 - eff_turb * (h_5 - h_7_isen)
-        dh_7 = h_7_vap - h_7_liq
-        dh_7 = np.where(np.abs(dh_7) < 1e-9, 1e-9, dh_7)
-        x_7 = np.clip((h_7 - h_7_liq) / dh_7, 0.0, 1.0)
-
-        # ===== State 9: lean liquid after throttle (p_cond, isenthalpic) ==
-        h_9 = h_8
-
+    def _low_pressure_side(self, T_evap, T_cond, p_evap, p_cond, V, y, h_6, s_6, parameters):
+        mix, z = self.mixture, parameters['x_basic']
+        T_2, p_cond = self._condenser_outlet(T_cond, p_cond, z)
+        h_2 = mix.enthalpy_liquid(T_2, p_cond, z)
+        liquid = p_cond >= mix.saturation_pressure(T_2, z) * (1 - 1e-9)
+        h_3, T_3 = self._pump(h_2, T_2, p_cond, p_evap, z, parameters['eff_pump'])
+        h_10 = self._expand(p_cond, y, h_6, s_6, T_evap, parameters['eff_turb'])
+        zero = 0.0 * V
         return {
-            # Faithful KCS-11 state set
-            'h_1': h_1, 's_1': s_1, 'T_1': T_cond,
-            'h_2': h_2, 's_2': s_2, 'T_2': T_2,
-            'h_3': h_3,
-            'h_4': h_4, 's_4': s_4,
-            'h_5': h_5, 's_5': s_5,
-            'h_6': h_6, 's_6': s_6,
-            'h_7': h_7, 'x_7': x_7,
-            'h_8': h_8, 's_8': s_8, 'T_8': T_8,
-            'h_9': h_9,
-            # Pressures, temperatures, compositions
-            'p_evap': p_evap, 'p_cond': p_cond,
-            'T_evap': T_evap, 'T_cond': T_cond, 'T_cond_rich': T_cond_rich,
-            'x_basic': self.x_basic, 'x_lean': x_lean, 'y_rich': y_rich,
-            'split_ratio': f,
-            # Backwards-compatible aliases for plant/utils.py legacy mapping
-            # (turbine inlet/outlet referenced as h_7/h_10 in the old code).
-            'h_7_legacy': h_5, 'h_10_legacy': h_7,
-            # Old-state-name aliases consumed elsewhere
-            'h_10': h_7,
-            'x_poor': x_lean,
+            'T_2': T_2, 'p_cond': p_cond, 'w_cond': z + zero, 'omega': zero,
+            'h_2': h_2, 's_2': mix.entropy_liquid(T_2, p_cond, z),
+            'h_3': h_3, 'T_3': T_3, 'h_10': h_10,
+            'w_turbine': V * (h_6 - h_10), 'w_pump': h_3 - h_2,
+            'runs': liquid,
         }
 
-    def calculate_mass_flow(self, p_gross, states):
-        """Mass flows from requested gross power.
 
-        Per kg of basic solution the turbine work is f * (h_5 - h_7).
-        m_basic = -p_gross / (f * (h_5 - h_7))   (p_gross < 0)
-        """
-        f = states['split_ratio']
-        w_per_kg_basic = f * (states['h_5'] - states['h_7'])
-        m_basic = -p_gross / w_per_kg_basic
-        m_rich = f * m_basic
-        m_lean = (1.0 - f) * m_basic
+class UeharaCycle(_AbsorptionCycle):
+    """
+    Uehara cycle (Uehara, Ikegami & Nishida 1998).
+
+    The Kalina loop of :class:`_AbsorptionCycle` with two turbine stages
+    and regenerative feed heating:
+
+       6 -> 11   high-pressure turbine, to the extraction pressure p_ext
+      11 -> 10   low-pressure turbine, to p_cond, with the vapour that is
+                 not extracted
+       2 -> 13   pump 1, condenser outlet to p_ext
+      13 + 11 -> 15  feed heater: the extracted vapour (``extraction_ratio``
+                 of the basic-solution flow) heats the condensate and joins
+                 it, restoring the basic composition; a closed heater whose
+                 drain is pumped forward has the same balance
+      15 -> 3    pump 2, to p_evap
+
+    The condenser carries the basic solution less the extracted vapour, so
+    its composition ``x_cond`` is slightly leaner than ``x_basic``. By
+    default the heater delivers saturated liquid to pump 2, the most
+    extraction pump 2 accepts (Noda & Ikegami 2003); a given
+    ``uehara_extraction_ratio`` sets it instead.
+
+    Other states as in :class:`KalinaCycle` (Uehara et al. 1998, Fig. 1
+    numbering).
+
+    Tunable parameters (inputs dict):
+        - 'uehara_split_ratio' (default ``_SPLIT_DEFAULT``)
+        - 'uehara_regen_approach_K' (default 5.0)
+        - 'uehara_extraction_pressure_fraction' (default
+          ``_EXTRACTION_DEFAULT``): p_ext = p_cond + fraction (p_evap - p_cond)
+        - 'uehara_extraction_ratio' (default None: saturated heater outlet)
+
+    References:
+        Uehara, H., Ikegami, Y., Nishida, T. (1998). Performance analysis
+            of OTEC system using a cycle with absorption and extraction
+            processes. Trans. JSME B 64(624), 2750-2755.
+        Noda, T., Ikegami, Y. (2003). Trans. JSME B 69(680), 901-907.
+        Ikegami, Y., Yasunaga, T., Harada, T. (2006). Bull. Soc. Sea Water
+            Sci. Jpn. 60(1), 39-46.
+    """
+
+    _SPLIT_KEY = 'uehara_split_ratio'
+    # The split ratio of KalinaCycle, which comes within 1.5 % of the
+    # lowest LCOE at the same conditions, and an extraction a quarter of
+    # the way up from the condenser pressure (between 0.15 and 0.4 the
+    # LCOE changes by less than 0.1 %).
+    _SPLIT_DEFAULT = 0.70
+    _APPROACH_KEY = 'uehara_regen_approach_K'
+    _EXTRACTION_KEY = 'uehara_extraction_pressure_fraction'
+    _EXTRACTION_DEFAULT = 0.25
+    _RATIO_KEY = 'uehara_extraction_ratio'
+
+    def __init__(self, ammonia_concentration=0.95):
+        super().__init__('Uehara', ammonia_concentration)
+
+    def _parameters(self, inputs):
+        parameters = super()._parameters(inputs)
+        fraction = float(inputs.get(self._EXTRACTION_KEY, self._EXTRACTION_DEFAULT))
+        if not 0.0 < fraction < 1.0:
+            raise ValueError(
+                f"inputs['{self._EXTRACTION_KEY}'] must lie strictly between 0 and 1, got {fraction}."
+            )
+        ratio = inputs.get(self._RATIO_KEY)
+        if ratio is not None:
+            ratio = float(ratio)
+            if not 0.0 <= ratio < 1.0:
+                raise ValueError(f"inputs['{self._RATIO_KEY}'] must lie in [0, 1), got {ratio}.")
+        parameters.update(extraction=fraction, omega=-1.0 if ratio is None else ratio)
+        return parameters
+
+    def _low_pressure_side(self, T_evap, T_cond, p_evap, p_cond, V, y, h_6, s_6, parameters):
+        mix, z = self.mixture, parameters['x_basic']
+        eff_turb, eff_pump = parameters['eff_turb'], parameters['eff_pump']
+        fraction, omega_given = parameters['extraction'], parameters['omega']
+        T_given, p_given = T_cond, p_cond
+
+        w_c = z + 0.0 * V
+        omega = 0.0 * V
+        # The extraction makes the condensate leaner, which lowers the
+        # condenser pressure and moves the extraction pressure: iterate.
+        # 1e-6 in composition changes the efficiency by < 1e-6 points.
+        # The second stage does not enter the extraction; it is expanded
+        # once, after the loop.
+        for _ in range(12):
+            T_2, p_c = self._condenser_outlet(T_given, p_given, w_c)
+            p_ext = p_c + fraction * (p_evap - p_c)
+            h_11 = self._expand(p_ext, y, h_6, s_6, T_evap, eff_turb)
+            h_2 = mix.enthalpy_liquid(T_2, p_c, w_c)
+            h_13, T_13 = self._pump(h_2, T_2, p_c, p_ext, w_c, eff_pump)
+            T_sat = mix.saturation_temperature(p_ext, z)
+            h_sat = mix.enthalpy_liquid(T_sat, p_ext, z)
+            if omega_given < 0:
+                omega_new = (h_sat - h_13) / (h_11 - h_13)
+            else:
+                omega_new = omega_given + 0.0 * V
+            w_new = (z - omega_new * y) / (1.0 - omega_new)
+            change = np.nanmax(np.abs(w_new - w_c), initial=0.0)
+            w_c, omega = w_new, omega_new
+            if change < 1e-6:
+                break
+
+        # The second stage ends at the condenser pressure of the last pass,
+        # the one h_2, h_13 and p_ext belong to.
+        p_last = p_c
+        T_2, p_c = self._condenser_outlet(T_given, p_given, w_c)
+        hp_exit = mix.state_at_enthalpy(p_ext, y, h_11, T_max=T_evap)
+        h_10 = self._expand(p_last, y, h_11, hp_exit['s'], hp_exit['T'], eff_turb)
+        h_15 = (1.0 - omega) * h_13 + omega * h_11
+        T_15 = np.where(h_15 >= h_sat, T_sat, self._liquid_temperature(h_15, T_13, p_ext, z))
+        h_3, T_3 = self._pump(h_15, T_15, p_ext, p_evap, z, eff_pump)
+        liquid = ((p_c >= mix.saturation_pressure(T_2, w_c) * (1 - 1e-9))
+                  & (h_15 <= h_sat + 1e-6) & (omega >= 0.0) & (omega < V)
+                  & (p_ext > p_c) & (p_ext < p_evap))
         return {
-            'm_basic': m_basic,
-            'm_rich': m_rich,
-            'm_lean': m_lean,
-            'm_poor': m_lean,  # legacy alias
+            'T_2': T_2, 'p_cond': p_c, 'w_cond': w_c, 'omega': omega,
+            'h_2': h_2, 's_2': mix.entropy_liquid(T_2, p_c, w_c),
+            'h_3': h_3, 'T_3': T_3,
+            'h_10': h_10, 'h_11': h_11, 's_11': hp_exit['s'], 'T_11': hp_exit['T'],
+            'h_13': h_13, 'T_13': T_13, 'h_15': h_15, 'T_15': T_15, 'p_ext': p_ext,
+            'w_turbine': V * (h_6 - h_11) + (V - omega) * (h_11 - h_10),
+            'w_pump': (1.0 - omega) * (h_13 - h_2) + (h_3 - h_15),
+            'runs': liquid,
         }
-
-    def calculate_pump_power(self, m_flows, states, inputs):
-        """Pump power for the single basic-solution pump."""
-        eff_mech = inputs.get('eff_pump_NH3_mech', 0.95)
-        m_basic = m_flows['m_basic']
-        return m_basic * (states['h_2'] - states['h_1']) / eff_mech
-
-    def calculate_heat_transfer(self, m_flows, states):
-        """
-        External evaporator duty, recuperator duty, and absorber duty.
-
-        Returns the same 3-tuple shape as the previous implementation
-        (Q_evap, Q_cond, Q_recup) for backwards compatibility, but each
-        term now respects the energy balance imposed by the new topology:
-
-            Q_evap  = m_basic * (h_4 - h_3)        external WW heat in
-            Q_cond  = m_rich*(h_7 - h_1) + m_lean*(h_9 - h_1)
-                                                   external CW heat out
-            Q_recup = m_lean * (h_6 - h_8)         internal regenerator
-        """
-        m_basic = m_flows['m_basic']
-        m_rich = m_flows['m_rich']
-        m_lean = m_flows['m_lean']
-
-        Q_evap = m_basic * (states['h_4'] - states['h_3'])
-        Q_cond = m_rich * (states['h_7'] - states['h_1']) + \
-                 m_lean * (states['h_9'] - states['h_1'])
-        Q_recup = m_lean * (states['h_6'] - states['h_8'])
-
-        return Q_evap, Q_cond, Q_recup
 
 
 class RankineHybridCycle(ThermodynamicCycle):
@@ -1007,308 +1550,6 @@ class RankineHybridCycle(ThermodynamicCycle):
         return Q_evap_closed, Q_evap_flash, Q_cond_total
 
 
-class UeharaCycle(ThermodynamicCycle):
-    """
-    Uehara Cycle - faithful implementation (Uehara & Ikegami, 1990).
-
-    Single closed loop circulating an NH3-H2O basic solution. Key components,
-    in flow order:
-
-      1. Absorber (also acts as condenser) - rich vapor from LP turbine is
-         absorbed back into the lean-liquid stream, giving the basic solution
-         at p_cond. Heat to cold seawater.
-      2. Pump - basic liquid p_cond -> p_evap.
-      3. Regenerator - lean liquid (returning from separator) preheats the
-         pumped basic solution before it enters the evaporator. This is the
-         feature that lifts the Uehara cycle's efficiency above a plain
-         two-stage Rankine: external heat input is reduced by the recovered
-         sensible heat of the lean stream.
-      4. Evaporator - warm seawater partially boils the basic solution.
-      5. Separator - splits the two-phase mixture into:
-            - rich vapor (mass fraction f, composition y_rich ~ pure NH3)
-            - lean liquid (mass fraction 1-f, composition x_lean < x_basic)
-      6. HP turbine - rich vapor expands p_evap -> p_int, producing work.
-      7. LP turbine - rich vapor expands p_int -> p_cond, producing work.
-         The exhaust mixes with the lean liquid in the absorber, closing
-         the loop.
-      8. Throttle - lean liquid drops from p_evap to p_cond before entering
-         the absorber (isenthalpic).
-
-    State indices (single loop):
-       1: basic liquid out of absorber, p_cond
-       2: basic liquid after pump, p_evap
-       3: basic liquid after regenerator, p_evap, preheated
-       4: two-phase basic solution after evaporator, T_evap, p_evap
-       5: rich vapor at separator, p_evap, y_rich
-       6: lean liquid at separator, p_evap, x_lean
-       7: rich vapor after HP turbine, p_int
-       8: rich vapor after LP turbine, p_cond
-       9: lean liquid after regenerator, p_evap (cooled)
-      10: lean liquid after throttle to p_cond (isenthalpic, h_10 = h_9)
-
-    Tunable parameters (passed via inputs dict):
-        - 'uehara_split_ratio' (default 0.20): fraction of basic mass flow
-          that vaporises in the evaporator (separator vapor fraction).
-        - 'uehara_regen_approach_K' (default 5.0): minimum temperature
-          difference at the cold end of the regenerator.
-
-    Reference:
-        Uehara H. & Ikegami Y. (1990). Optimization of a closed-cycle OTEC
-        system. ASME J. Sol. Energy Eng. 112(4), 247-256.
-    """
-
-    def __init__(self, ammonia_concentration=0.7):
-        """
-        Args:
-            ammonia_concentration: Basic solution NH3 mass fraction (0.6-0.9 typical)
-        """
-        from .mixtures import AmmoniaWaterMixture
-
-        # Uehara uses NH3-H2O mixture
-        mixture_fluid = AmmoniaWaterMixture()
-
-        super().__init__(f'Uehara (NH3 {ammonia_concentration:.0%})', mixture_fluid)
-        self.x_basic = ammonia_concentration  # Basic solution concentration
-        self.mixture = mixture_fluid
-
-    def calculate_cycle_states(self, T_evap, T_cond, p_evap, p_cond, inputs):
-        """
-        Faithful Uehara-cycle state calculation.
-
-        Single basic-solution loop with separator + two-stage turbine on the
-        rich-vapor branch + lean-liquid regenerator + absorber. See class
-        docstring for the topology and state numbering.
-        """
-        # ----- topology parameters -----
-        f = inputs.get('uehara_split_ratio', 0.20)        # vapor mass fraction
-        f = float(np.clip(f, 0.05, 0.45))
-        dT_app_regen = inputs.get('uehara_regen_approach_K', 5.0)
-        eff_pump = inputs.get('eff_isen_pump', 0.80)
-        eff_turb = inputs.get('eff_isen_turb', 0.82)
-        rho = inputs.get('rho_NH3', 640)
-
-        # ----- compositions -----
-        # Rich vapor in equilibrium with basic-solution liquid at the
-        # evaporator outlet. y_rich >> x_basic for OTEC NH3-H2O.
-        y_rich = self.mixture.vapor_liquid_equilibrium(T_evap, p_evap, self.x_basic)
-        # Lean-liquid composition by separator mass balance:
-        #   x_basic = f * y_rich + (1 - f) * x_lean
-        x_lean = (self.x_basic - f * y_rich) / (1.0 - f)
-        # Physical bounds: lean must stay between [0, x_basic]
-        x_lean = np.clip(x_lean, 0.0, self.x_basic)
-
-        # Intermediate pressure at the rich-vapor saturation envelope.
-        # Geometric mean gives equal pressure ratios across the two stages.
-        p_int = np.sqrt(p_evap * p_cond)
-        # Saturation T of the rich vapor at p_int (used for h_g/s_g lookups
-        # at the HP-turbine outlet two-phase state).
-        p_int_arr = np.atleast_1d(p_int)
-        y_rich_arr = np.broadcast_to(np.atleast_1d(y_rich), p_int_arr.shape)
-        T_int_flat = np.array([
-            self.mixture.saturation_temperature(p, y)
-            for p, y in zip(p_int_arr.ravel(), y_rich_arr.ravel())
-        ])
-        T_int = T_int_flat.reshape(p_int_arr.shape)
-        if np.isscalar(p_int):
-            T_int = _to_scalar(T_int)
-
-        # ===== State 1: basic liquid out of absorber (p_cond, x_basic) =====
-        h_1 = self.mixture.enthalpy_liquid(T_cond, p_cond, self.x_basic)
-        s_1 = self.mixture.entropy_liquid(T_cond, p_cond, self.x_basic)
-
-        # ===== State 2: basic liquid after pump (p_evap, x_basic) =====
-        # h_2 = h_1 + v * (p_evap - p_cond) / eff_pump.  v = 1/rho [m^3/kg].
-        # Pressures in bar -> J/kg conversion: bar * 1e5 / rho.  Convert J/kg
-        # to kJ/kg by /1000 -> overall factor 100/rho.
-        h_2 = h_1 + (p_evap - p_cond) * 100.0 / (rho * eff_pump)
-        s_2 = s_1
-        T_2 = T_cond + 0.5  # negligible temperature rise
-
-        # ===== State 5: rich vapor at separator (T_evap, p_evap, y_rich) ==
-        h_5 = self.mixture.enthalpy_vapor(T_evap, p_evap, y_rich)
-        s_5 = self.mixture.entropy_vapor(T_evap, p_evap, y_rich)
-
-        # ===== State 6: lean liquid at separator (T_evap, p_evap, x_lean) ==
-        h_6 = self.mixture.enthalpy_liquid(T_evap, p_evap, x_lean)
-        s_6 = self.mixture.entropy_liquid(T_evap, p_evap, x_lean)
-
-        # ===== State 4: two-phase basic solution at separator inlet =====
-        # By mass balance per kg of basic solution: h_4 = f*h_5 + (1-f)*h_6
-        h_4 = f * h_5 + (1.0 - f) * h_6
-        s_4 = f * s_5 + (1.0 - f) * s_6  # approximate (lever rule)
-
-        # ===== State 9: lean liquid out of regenerator (cooled, p_evap) ==
-        # Approach temperature at the cold end: lean exit ≥ basic inlet.
-        T_9 = T_2 + dT_app_regen
-        # Cap at T_6 (cannot cool below... wait, lean is cooling, T_9 < T_6;
-        # cap at the source temperature only as a sanity guard).
-        T_9_arr = np.minimum(np.atleast_1d(T_9), np.atleast_1d(T_evap))
-        T_9 = _to_scalar(T_9_arr) if np.isscalar(T_2) else T_9_arr
-        h_9 = self.mixture.enthalpy_liquid(T_9, p_evap, x_lean)
-        s_9 = self.mixture.entropy_liquid(T_9, p_evap, x_lean)
-
-        # ===== State 3: basic liquid after regenerator (p_evap, x_basic) =
-        # Energy balance on the regenerator (per kg of basic solution):
-        #   m_basic * (h_3 - h_2) = m_lean * (h_6 - h_9)
-        #   m_lean / m_basic = (1 - f)
-        h_3 = h_2 + (1.0 - f) * (h_6 - h_9)
-        # Ensure h_3 does not exceed the basic-solution bubble enthalpy at
-        # p_evap (otherwise the regenerator would already be flashing the
-        # stream). If exceeded, cap at the bubble enthalpy and reduce the
-        # actual heat recovered accordingly.
-        h_basic_bubble = self.mixture.enthalpy_liquid(T_evap, p_evap, self.x_basic)
-        h_3 = np.minimum(np.atleast_1d(h_3), np.atleast_1d(h_basic_bubble))
-        if np.isscalar(h_2):
-            h_3 = _to_scalar(h_3)
-
-        # ===== State 7: rich vapor after HP turbine (p_int) ==============
-        # Isentropic expansion using saturation envelope at outlet. The
-        # expanding stream is the rich vapor (composition y_rich), so the
-        # two-phase envelope at p_int must also be evaluated at y_rich
-        # for both saturated-liquid and saturated-vapor properties.
-        h_7_liq = self.mixture.enthalpy_liquid(T_int, p_int, y_rich)
-        h_7_vap = self.mixture.enthalpy_vapor(T_int, p_int, y_rich)
-        s_7_liq = self.mixture.entropy_liquid(T_int, p_int, y_rich)
-        s_7_vap = self.mixture.entropy_vapor(T_int, p_int, y_rich)
-        ds_7 = s_7_vap - s_7_liq
-        ds_7 = np.where(np.abs(ds_7) < 1e-9, 1e-9, ds_7)
-        x_7_isen = np.clip((s_5 - s_7_liq) / ds_7, 0.0, 1.0)
-        h_7_isen = h_7_liq + x_7_isen * (h_7_vap - h_7_liq)
-        h_7 = h_5 - eff_turb * (h_5 - h_7_isen)
-        # Quality and entropy of the actual outlet
-        dh_7 = h_7_vap - h_7_liq
-        dh_7 = np.where(np.abs(dh_7) < 1e-9, 1e-9, dh_7)
-        x_7 = np.clip((h_7 - h_7_liq) / dh_7, 0.0, 1.0)
-        s_7 = s_7_liq + x_7 * (s_7_vap - s_7_liq)
-
-        # ===== State 8: rich vapor after LP turbine (p_cond) =============
-        # Saturation envelope must be at the rich-vapor sat T at p_cond,
-        # NOT at T_cond (which is the basic-mix absorber temperature, much
-        # higher than the pure-NH3 saturation point at the same pressure).
-        # Using T_cond here puts the envelope into the superheated region
-        # and makes the LP turbine produce negative work.
-        p_cond_arr = np.atleast_1d(p_cond)
-        y_rich_arr_c = np.broadcast_to(np.atleast_1d(y_rich), p_cond_arr.shape)
-        T_cond_rich_flat = np.array([
-            self.mixture.saturation_temperature(p, y)
-            for p, y in zip(p_cond_arr.ravel(), y_rich_arr_c.ravel())
-        ])
-        T_cond_rich = T_cond_rich_flat.reshape(p_cond_arr.shape)
-        if np.isscalar(p_cond):
-            T_cond_rich = _to_scalar(T_cond_rich)
-        h_8_liq = self.mixture.enthalpy_liquid(T_cond_rich, p_cond, y_rich)
-        h_8_vap = self.mixture.enthalpy_vapor(T_cond_rich, p_cond, y_rich)
-        s_8_liq = self.mixture.entropy_liquid(T_cond_rich, p_cond, y_rich)
-        s_8_vap = self.mixture.entropy_vapor(T_cond_rich, p_cond, y_rich)
-        ds_8 = s_8_vap - s_8_liq
-        ds_8 = np.where(np.abs(ds_8) < 1e-9, 1e-9, ds_8)
-        x_8_isen = np.clip((s_7 - s_8_liq) / ds_8, 0.0, 1.0)
-        h_8_isen = h_8_liq + x_8_isen * (h_8_vap - h_8_liq)
-        h_8 = h_7 - eff_turb * (h_7 - h_8_isen)
-        dh_8 = h_8_vap - h_8_liq
-        dh_8 = np.where(np.abs(dh_8) < 1e-9, 1e-9, dh_8)
-        x_8 = np.clip((h_8 - h_8_liq) / dh_8, 0.0, 1.0)
-
-        # ===== State 10: lean liquid after throttle (p_cond) =============
-        # Isenthalpic expansion through the throttle valve.
-        h_10 = h_9
-        s_10 = s_9  # approximate
-
-        return {
-            # State enthalpies/entropies (single loop)
-            'h_1': h_1, 's_1': s_1,
-            'h_2': h_2, 's_2': s_2, 'T_2': T_2,
-            'h_3': h_3,
-            'h_4': h_4, 's_4': s_4,
-            'h_5': h_5, 's_5': s_5,
-            'h_6': h_6, 's_6': s_6,
-            'h_7': h_7, 's_7': s_7, 'x_7': x_7,
-            'h_8': h_8, 'x_8': x_8,
-            'h_9': h_9, 's_9': s_9, 'T_9': T_9,
-            'h_10': h_10,
-            # Topology / mixture state
-            'p_evap': p_evap, 'p_int': p_int, 'p_cond': p_cond,
-            'T_evap': T_evap, 'T_int': T_int, 'T_cond': T_cond,
-            'x_basic': self.x_basic, 'x_lean': x_lean, 'y_rich': y_rich,
-            'split_ratio': f,
-            # Backwards-compatible aliases consumed by enthalpies_entropies()
-            # in plant/utils.py. The legacy mapping treated the cycle as a
-            # two-stage Rankine; we expose equivalent rich-vapor states so
-            # the (h_1, h_2, h_3, h_4) projection still produces sensible
-            # numbers for downstream sizing code.
-            'h_1_HP': h_1, 's_1_HP': s_1,
-            'h_2_HP': h_2, 's_2_HP': s_2,
-            'h_3_HP': h_5, 's_3_HP': s_5,
-            'h_4_HP': h_7, 's_4_HP': s_7, 'x_4_HP': x_7,
-            'h_5_LP': h_1, 's_5_LP': s_1,
-            'h_6_LP': h_2, 's_6_LP': s_2,
-            'h_7_LP': h_7, 's_7_LP': s_7,
-            'h_8_LP': h_8, 's_8_LP': None, 'x_8_LP': x_8,
-            'T_evap_HP': T_evap, 'T_evap_LP': T_int,
-            'y_rich_int': y_rich,
-        }
-
-    def calculate_mass_flow(self, p_gross, states):
-        """
-        Mass flow of the basic solution from the requested gross power.
-
-        W_gross_per_kg_basic = f * [(h_5 - h_7) + (h_7 - h_8)] = f * (h_5 - h_8)
-        m_basic = p_gross / -(W_gross_per_kg_basic)
-        """
-        f = states['split_ratio']
-        w_per_kg_basic = f * (states['h_5'] - states['h_8'])  # positive, kJ/kg
-        # p_gross < 0 (convention: power out is negative). Mass flow is
-        # positive when the per-kg work is positive.
-        m_basic = -p_gross / w_per_kg_basic
-        m_rich = f * m_basic
-        m_lean = (1.0 - f) * m_basic
-        return {
-            'm_basic': m_basic,
-            'm_rich': m_rich,
-            'm_lean': m_lean,
-            # Aliases for legacy consumers
-            'm_HP': m_rich,
-            'm_LP': m_rich,
-            'm_total': m_basic,
-        }
-
-    def calculate_pump_power(self, m_flows, states, inputs):
-        """Pump power for the single basic-solution pump."""
-        eff_mech = inputs.get('eff_pump_NH3_mech', 0.95)
-        m_basic = m_flows['m_basic']
-        return m_basic * (states['h_2'] - states['h_1']) / eff_mech
-
-    def calculate_heat_transfer(self, m_flows, states):
-        """
-        Heat duties for the three external HX (evaporator, regenerator,
-        absorber/condenser).
-
-        Returns the same 3-tuple shape as the previous implementation:
-            Q_evap_HP, Q_evap_LP, Q_cond
-        but populated as:
-            Q_evap = total external evaporator duty (warm seawater)
-            Q_regen = internal regenerator duty (closes the energy balance)
-            Q_cond = absorber/condenser duty (cold seawater)
-        """
-        m_basic = m_flows['m_basic']
-        m_rich = m_flows['m_rich']
-        m_lean = m_flows['m_lean']
-
-        # External heat input (warm seawater -> evaporator)
-        Q_evap = m_basic * (states['h_4'] - states['h_3'])
-        # Internal regenerator (lean stream -> basic stream)
-        Q_regen = m_lean * (states['h_6'] - states['h_9'])
-        # External heat rejection (rich vapor + lean liquid -> absorber)
-        Q_cond = m_rich * (states['h_8'] - states['h_1']) + \
-                 m_lean * (states['h_10'] - states['h_1'])
-
-        # Backwards-compatible 3-tuple. Q_evap is the only external evaporator
-        # duty; the legacy "two-stage Rankine" had separate HP/LP duties, so
-        # we return Q_evap as Q_evap_HP and the regenerator as Q_evap_LP for
-        # downstream compatibility (LP duty is internal, sums to the regen).
-        return Q_evap, Q_regen, Q_cond
-
-
 def get_thermodynamic_cycle(cycle_type='rankine_closed', working_fluid=None, **kwargs):
     """
     Factory function to get a thermodynamic cycle instance
@@ -1339,12 +1580,12 @@ def get_thermodynamic_cycle(cycle_type='rankine_closed', working_fluid=None, **k
 
     elif cycle_type == 'kalina':
         # Kalina cycle creates its own NH3-H2O mixture
-        concentration = kwargs.get('ammonia_concentration', 0.7)
+        concentration = kwargs.get('ammonia_concentration', 0.95)
         return KalinaCycle(concentration)
 
     elif cycle_type == 'uehara':
         # Uehara cycle creates its own NH3-H2O mixture (like Kalina)
-        concentration = kwargs.get('ammonia_concentration', 0.7)
+        concentration = kwargs.get('ammonia_concentration', 0.95)
         return UeharaCycle(concentration)
 
     else:

@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
-"""SLSQP per-site optimisation + regional orchestration.
+"""Per-site optimisation + regional orchestration.
 
-The single-site optimiser runs ``scipy.optimize.minimize`` with the
-SLSQP method on the penalty-method objective from
-:mod:`otex.optimization.objective`. SLSQP handles bounded NLP
-problems with 4 continuous variables cheaply; the inner
-:func:`evaluate` runs the full forward pipeline so a typical solve
-converges in 30-100 evaluations (~1-3 seconds per site).
+The single-site optimiser minimises the penalty-method objective from
+:mod:`otex.optimization.objective` over the unit cube of the four
+design variables: L-BFGS-B first, then a pattern search from its
+result. The objective has steps that finite-difference gradients
+cannot see across: the number of seawater pipes is an integer, and the
+mixture cycles place their separator and condenser outlet on a 0.1 K
+grid. On those steps L-BFGS-B stops short of the optimum (by 2-5 % of
+LCOE for Kalina and Uehara, and 26 % for a Kalina plant under a
+120 MW cap); the pattern search moves on to it. A typical site takes
+150-700 evaluations of the full forward pipeline (1-15 seconds).
 
 For an entire region we loop over sites sequentially. Each site is
 independent — joining them only matters for portfolio-level
@@ -127,6 +131,34 @@ def _denormalize(x_norm: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarr
     return lo + x_norm * (hi - lo)
 
 
+def _pattern_search(J, x: np.ndarray, fx: float, step: float = 0.125,
+                    min_step: float = 1e-3):
+    """Compass search on the unit cube.
+
+    Tries a step up and down every coordinate, moves to the best point
+    that lowers ``J`` and halves the step when none does, down to
+    ``min_step``. Returns the point, its value and the evaluations spent.
+    """
+    n_evals = 0
+    while step >= min_step:
+        best_x, best_f = x, fx
+        for i in range(len(x)):
+            for move in (-step, step):
+                trial = x.copy()
+                trial[i] = np.clip(trial[i] + move, 0.0, 1.0)
+                if trial[i] == x[i]:
+                    continue
+                f_trial = J(trial)
+                n_evals += 1
+                if f_trial < best_f:
+                    best_x, best_f = trial, f_trial
+        if best_f < fx:
+            x, fx = best_x, best_f
+        else:
+            step /= 2.0
+    return x, fx, n_evals
+
+
 def optimize_site(
     site: SiteContext,
     *,
@@ -135,12 +167,14 @@ def optimize_site(
     penalty_weights: Optional[Dict[str, float]] = None,
     user_constraints: Optional[UserConstraints] = None,
     options: Optional[Dict[str, Any]] = None,
+    polish: bool = True,
 ) -> OptimizationResult:
-    """Solve ``min J(x)`` for a single site via SLSQP.
+    """Solve ``min J(x)`` for a single site: L-BFGS-B, then a pattern
+    search from its result.
 
     The four design variables (``p_gross``, ``dT_WW``, ``dT_CW``,
     ``depth_CW``) live on wildly different scales (~10⁵ kW vs ~5 K vs
-    ~10³ m), so we **normalise to [0, 1]** before passing to SLSQP.
+    ~10³ m), so we **normalise to [0, 1]** before passing to the solvers.
     The default finite-difference step then yields a well-conditioned
     gradient in every dimension — without this the optimiser barely
     moves ``p_gross`` from its starting point because the perturbation
@@ -162,6 +196,11 @@ def optimize_site(
     options : dict, optional
         Forwarded to ``scipy.optimize.minimize`` (e.g. ``maxiter``,
         ``ftol``).
+    polish : bool
+        Run the pattern search after L-BFGS-B (default). Its last step
+        is 1e-3 of each range (0.007 K of a 1-8 K drop). Without it the
+        result is that of L-BFGS-B, which stops at the first step of the
+        objective it meets.
     """
     J_phys = build_objective(
         site,
@@ -172,7 +211,7 @@ def optimize_site(
     lo, hi = _bounds_arrays(bounds)
     span = hi - lo
 
-    # Wrap the physical objective so SLSQP sees unit-cube inputs.
+    # Wrap the physical objective so the solvers see unit-cube inputs.
     def J_norm(x_norm: np.ndarray) -> float:
         return J_phys(lo + x_norm * span)
 
@@ -202,8 +241,18 @@ def optimize_site(
         bounds=[(0.0, 1.0)] * 4,
         options=opts,
     )
+    x_best, n_evaluations = res.x, int(res.nfev)
+    success, message = bool(res.success), str(res.message)
+    if polish:
+        x_best, J_best, n_polish = _pattern_search(J_norm, np.array(res.x, dtype=float),
+                                                    float(res.fun))
+        n_evaluations += n_polish
+        # The pattern search ends where no step of the finest size lowers J.
+        success = bool(np.isfinite(J_best))
+        message = (f'L-BFGS-B: {res.message}; pattern search: J {float(res.fun):.6g} -> '
+                   f'{J_best:.6g} in {n_polish} evaluations')
 
-    x_opt = DesignVector.from_array(_denormalize(res.x, lo, hi))
+    x_opt = DesignVector.from_array(_denormalize(x_best, lo, hi))
     result = evaluate(x_opt, site)
     cons = evaluate_constraints(x_opt, result, site)
 
@@ -220,9 +269,9 @@ def optimize_site(
         site_id=site.site_id,
         longitude=site.longitude,
         latitude=site.latitude,
-        success=bool(res.success),
-        n_evaluations=int(res.nfev),
-        message=str(res.message),
+        success=success,
+        n_evaluations=n_evaluations,
+        message=message,
         x=x_opt,
         lcoe=result.lcoe,
         p_net=result.p_net,

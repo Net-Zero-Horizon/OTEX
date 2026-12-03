@@ -491,6 +491,24 @@ class TestSobolAnalysis:
         assert sobol.T_WW == 28.0
         assert sobol.n_samples == 64
 
+    def test_parallel_run_matches_sequential(self, check_salib):
+        """The samples run in a process pool give the indices of a
+        sequential run."""
+        from otex.analysis.sensitivity import SobolAnalysis
+
+        params = [
+            UncertainParameter('capex_turbine_factor', 1.0, 'uniform', (0.8, 1.5), 'economic'),
+            UncertainParameter('discount_rate', 0.10, 'uniform', (0.05, 0.15), 'economic'),
+        ]
+        indices = []
+        for parallel in (False, True):
+            config = UncertaintyConfig(parameters=params, parallel=parallel, n_workers=2)
+            sobol = SobolAnalysis(T_WW=28.0, T_CW=5.0, n_samples=8, config=config,
+                                  use_coolprop=False)
+            indices.append(sobol.run(show_progress=False).ST)
+        np.testing.assert_allclose(indices[1], indices[0], rtol=1e-12)
+        assert np.all(np.isfinite(indices[0]))
+
     def test_sobol_results_ranking(self):
         """Test SobolResults ranking."""
         from otex.analysis.sensitivity import SobolResults

@@ -104,16 +104,46 @@ Available cycles:
 - `RankineClosedCycle` - Closed-loop Rankine with organic fluid
 - `RankineOpenCycle` - Flash evaporation of seawater
 - `RankineHybridCycle` - Combined closed/open cycle
-- `KalinaCycle` - Ammonia-water mixture
-- `UeharaCycle` - Advanced ammonia-water cycle
+- `KalinaCycle` - Ammonia-water mixture (separator, regenerator, absorber)
+- `UeharaCycle` - Kalina loop with vapour extracted between two turbine
+  stages into a feed heater
 
 ```python
 from otex.core import get_thermodynamic_cycle, get_working_fluid
 
 # Closed cycles need a working fluid
 cycle = get_thermodynamic_cycle('rankine_closed', working_fluid=get_working_fluid('ammonia'))
-cycle = get_thermodynamic_cycle('kalina', ammonia_concentration=0.7)
+cycle = get_thermodynamic_cycle('kalina', ammonia_concentration=0.95)  # the default
 ```
+
+Kalina and Uehara states follow the numbering of Uehara et al. (1998):
+2 condenser outlet, 5 separator, 6 rich vapour, 7 lean liquid, 10
+turbine outlet; Uehara adds 11 (first-stage outlet, at the extraction
+pressure), 13 and 15 (feed heater). A mixture boils and condenses over a
+temperature range, so the plant sizes both heat exchangers along the
+temperature profiles of the two streams (`otex.plant.heat_exchangers`)
+and `cycle.glide_design(...)` finds the warmest separator and the coldest
+condenser outlet that keep the pinch everywhere along them.
+
+Design parameters (keys of the inputs dict). The default split ratio
+and extraction pressure, with 95 % ammonia, come within 1.5 % of the
+lowest LCOE over composition and split ratio at warm water of 22-30 °C
+and cold water of 4.5-6.5 °C:
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `kalina_split_ratio` / `uehara_split_ratio` | 0.70 | Fraction of the basic solution boiled off in the separator |
+| `kalina_regen_approach_K` / `uehara_regen_approach_K` | 5.0 | Temperature difference at the cold end of the regenerator [K] |
+| `uehara_extraction_pressure_fraction` | 0.25 | Extraction pressure, as a fraction of the way from the condenser to the evaporator pressure |
+| `uehara_extraction_ratio` | None | Extracted vapour per kg of basic solution; by default the most the feed heater can condense (saturated liquid out) |
+| `p_evap_design` / `p_cond_design` | None | Fix a pressure [bar] instead; a pinch below the target raises `ValueError` |
+
+`otex.plant.kalina_optimizer.optimize_kalina_design` searches composition,
+split ratio, temperature drops, pinches and (Uehara) extraction pressure
+for the lowest LCOE at the design point of one site. It needs the
+distance to shore (`dist_shore=` in km, or `inputs['dist_shore']`), which
+sets the cable cost; `objective='p_net'` maximises the net power instead,
+whatever the cost.
 
 ### Working Fluids
 

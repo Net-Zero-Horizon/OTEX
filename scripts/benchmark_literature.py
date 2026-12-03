@@ -11,20 +11,28 @@ Sources:
 - Ciappi et al. (2024) IJHE 92, 1448-1462 [Rankine NH3 + Kalina configs]
 
 Yilmaz (2024, tRC CO2) and Ciappi Config 2 (H2O-EtOH) are out of OTEX
-scope — noted in the paper as future extensions.
+scope — noted in the paper as future extensions. The Kalina and Uehara
+cycle states are validated against Ikegami, Yasunaga & Harada (2006) in
+``tests/test_core_cycles.py``.
+
+Usage::
+
+    python scripts/benchmark_literature.py [--output bench_otex.csv]
 """
 from __future__ import annotations
 
+import argparse
 from dataclasses import replace
 
 import numpy as np
 import pandas as pd
 
 from otex.config import parameters_and_constants
-from otex.economics.cost_schemes import LOW_COST, CostScheme
+from otex.economics.cost_schemes import LOW_COST
 from otex.plant.sizing import otec_sizing
 from otex.plant.kalina_optimizer import optimize_kalina_design
 from otex.economics.costs import capex_opex_lcoe
+from otex.core.cycles import KalinaCycle, UeharaCycle
 
 
 # -----------------------------------------------------------------------------
@@ -110,10 +118,13 @@ def build_inputs(*,
     inputs['pipe_properties'] = pp
     inputs['U_evap'] = U_evap
     inputs['U_cond'] = U_cond
-    inputs['eff_turb_iso'] = eff_turb_iso
+    # OTEX reads the isentropic efficiencies as eff_isen_turb / eff_isen_pump.
+    # They were stored here under eff_turb_iso / eff_pump_NH3_iso, which
+    # nothing reads, so every row ran with the defaults (0.82 / 0.80).
+    inputs['eff_isen_turb'] = eff_turb_iso
     inputs['eff_turb_mech'] = eff_turb_mech
     inputs['eff_turb_el'] = eff_turb_el
-    inputs['eff_pump_NH3_iso'] = eff_pump_iso
+    inputs['eff_isen_pump'] = eff_pump_iso
     inputs['eff_pump_NH3_mech'] = eff_pump_mech
     # seawater_pipe_sizing reads eff_hyd / eff_el directly (not sw_pump_*)
     inputs['eff_hyd'] = eff_sw_pump_hyd
@@ -141,29 +152,32 @@ def run_bench(name, *, T_WW, T_CW, del_T_WW, del_T_CW,
     """Return dict with key computed metrics for one design point.
 
     For Kalina/Uehara cycles, ``kalina_x_basic`` overrides the default NH3
-    mass fraction and ``kalina_split_ratio`` overrides the separator split.
+    mass fraction and ``kalina_split_ratio`` the separator split (of either
+    cycle; the names are kept for existing callers).
     """
     inputs = build_inputs(**kwargs)
-    if kalina_x_basic is not None and kwargs.get('cycle') in ('kalina', 'uehara'):
-        from otex.core.cycles import KalinaCycle, UeharaCycle
-        cls = KalinaCycle if kwargs['cycle'] == 'kalina' else UeharaCycle
+    cycle_type = kwargs.get('cycle')
+    mixture = cycle_type in ('kalina', 'uehara')
+    cls = UeharaCycle if cycle_type == 'uehara' else KalinaCycle
+    if kalina_x_basic is not None and mixture:
         inputs['thermodynamic_cycle'] = cls(ammonia_concentration=kalina_x_basic)
-    if kalina_split_ratio is not None:
-        inputs['kalina_split_ratio'] = kalina_split_ratio
+    if kalina_split_ratio is not None and mixture:
+        inputs[f'{cycle_type}_split_ratio'] = kalina_split_ratio
     _scheme = cost_scheme if cost_scheme is not None else inputs.get('cost_level', 'low_cost')
-    if optimize_kalina and kwargs.get('cycle') == 'kalina':
-        # Delegate to the internal Kalina design-point optimiser (Fase C).
-        # Overrides any supplied del_T / pinch / f / x_basic — the whole point
-        # is to let OTEX find its own optimum, comparable to what Ciappi does.
+    if optimize_kalina and mixture:
+        # Delegate to the internal design-point optimiser (lowest design
+        # LCOE). Overrides any supplied del_T / pinch / f / x_basic: the
+        # point is to let OTEX choose its own design.
         opt = optimize_kalina_design(
             T_WW=float(T_WW), T_CW=float(T_CW),
-            inputs=inputs, cost_level=_scheme,
+            inputs=inputs, cost_level=_scheme, cycle_class=cls,
         )
         plant = opt['plant']
         # Attach optimizer picks to the result for reporting.
         run_bench._last_opt = {k: opt[k] for k in
                                ('x_basic', 'f', 'del_T_WW', 'del_T_CW',
-                                'pinch_evap_K', 'pinch_cond_K', 'n_evals')}
+                                'pinch_evap_K', 'pinch_cond_K', 'n_evals')
+                               if k in opt}
     else:
         run_bench._last_opt = None
         plant = otec_sizing(
@@ -184,7 +198,7 @@ def run_bench(name, *, T_WW, T_CW, del_T_WW, del_T_CW,
         v = np.asarray(x).flatten()
         return float(v[0])
 
-    return {
+    row = {
         'name': name,
         'p_gross_MW': -_scalar(plant['p_gross_nom'])/1000.0,
         'p_net_MW':  -_scalar(plant['p_net_nom'])/1000.0,
@@ -200,6 +214,10 @@ def run_bench(name, *, T_WW, T_CW, del_T_WW, del_T_CW,
         'OPEX_M$/yr': opex_val / 1e6,
         'LCOE_$/MWh': lcoe_val * 10.0,  # ct/kWh -> $/MWh
     }
+    # Design picked by the optimiser, where it ran.
+    for key, value in (run_bench._last_opt or {}).items():
+        row[f'opt_{key}'] = value
+    return row
 
 
 BENCHES = [
@@ -245,10 +263,29 @@ BENCHES = [
         eff_pump_iso=0.90, eff_pump_mech=0.95,
     ),
     dict(
+        name='Ciappi-2024 Config3 (Kalina) — OTEX defaults (x=0.95, f=0.70)',
+        T_WW=29.5, T_CW=4.5, del_T_WW=2.2, del_T_CW=2.2,
+        p_gross_kw=1500, cycle='kalina', fluid='ammonia',
+        installation='offshore', length_CW_m=1000.0, length_WW_m=250.0,
+        dist_shore_km=30.0,
+        eff_turb_iso=0.90, eff_turb_mech=0.95, eff_turb_el=0.95,
+        eff_pump_iso=0.90, eff_pump_mech=0.95,
+    ),
+    dict(
         name='Ciappi-2024 Config3 (Kalina) — OTEX design optimizer',
         T_WW=29.5, T_CW=4.5, del_T_WW=2.2, del_T_CW=2.2,   # overridden by optimizer
         p_gross_kw=1500, cycle='kalina', fluid='ammonia',
-        optimize_kalina=True,          # NEW: run internal optimizer (Fase C)
+        optimize_kalina=True,
+        installation='offshore', length_CW_m=1000.0, length_WW_m=250.0,
+        dist_shore_km=30.0,
+        eff_turb_iso=0.90, eff_turb_mech=0.95, eff_turb_el=0.95,
+        eff_pump_iso=0.90, eff_pump_mech=0.95,
+    ),
+    dict(
+        name='Ciappi-2024 conditions (Uehara) — OTEX design optimizer',
+        T_WW=29.5, T_CW=4.5, del_T_WW=2.2, del_T_CW=2.2,   # overridden by optimizer
+        p_gross_kw=1500, cycle='uehara', fluid='ammonia',
+        optimize_kalina=True,
         installation='offshore', length_CW_m=1000.0, length_WW_m=250.0,
         dist_shore_km=30.0,
         eff_turb_iso=0.90, eff_turb_mech=0.95, eff_turb_el=0.95,
@@ -257,10 +294,11 @@ BENCHES = [
 ]
 
 
-def main():
+def main(output='bench_otex.csv'):
     print("Running OTEX vs literature benchmarks ...\n")
     rows = []
     for b in BENCHES:
+        b = dict(b)
         name = b.pop('name')
         try:
             row = run_bench(name, **b)
@@ -273,9 +311,12 @@ def main():
     df = pd.DataFrame(rows).set_index('name')
     print("\n=== OTEX outputs ===")
     print(df.to_string(float_format=lambda x: f'{x:.3f}'))
-    df.to_csv('/tmp/bench_otex.csv')
-    print("\nSaved: /tmp/bench_otex.csv")
+    df.to_csv(output)
+    print(f"\nSaved: {output}")
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--output', default='bench_otex.csv',
+                        help='CSV file for the results (default: ./bench_otex.csv)')
+    main(parser.parse_args().output)

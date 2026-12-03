@@ -70,6 +70,12 @@ class DesignResult:
     # Site-derived limit fields the constraints need but the evaluator
     # has access to via the context.
     extras: Dict[str, Any] = field(default_factory=dict)
+    # Smallest seawater-to-working-fluid temperature difference in each
+    # exchanger [K], for the mixture cycles whose working fluid changes
+    # temperature along it. NaN: the working fluid is isothermal and the
+    # pinch is at the seawater outlet (T_evap / T_cond above).
+    pinch_evap: float = float('nan')
+    pinch_cond: float = float('nan')
 
     @property
     def feasible(self) -> bool:
@@ -140,6 +146,8 @@ def evaluate(x: DesignVector, site: SiteContext) -> DesignResult:
         D_pipe_CW=_scalar(plant.get('d_pipes_CW', np.nan)),
         p_pump_WW=_scalar(plant.get('p_pump_WW_nom', np.nan)),
         p_pump_CW=_scalar(plant.get('p_pump_CW_nom', np.nan)),
+        pinch_evap=_scalar(plant.get('pinch_evap_nom', np.nan)),
+        pinch_cond=_scalar(plant.get('pinch_cond_nom', np.nan)),
         extras={
             'capex_components': capex_opex_dict,
             'plant_raw': plant,

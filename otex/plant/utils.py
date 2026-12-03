@@ -9,6 +9,8 @@ Extended to support multiple working fluids and thermodynamic cycles.
 
 import numpy as np
 
+from ..core.fluids import water_saturation_pressure, water_saturation_temperature
+
 def pressure_drop(T_water_ts,u_water_ts,d_pipes,rho_water,roughness_pipe,length,K_L,u_HX):
     
     dyn_visc = 0.000000344285714*T_water_ts**2-0.000047107142857*T_water_ts+0.001766642857143        
@@ -18,6 +20,166 @@ def pressure_drop(T_water_ts,u_water_ts,d_pipes,rho_water,roughness_pipe,length,
     p_drop = ((f*rho_water*length/d_pipes*0.5*u_water_ts**2)+(K_L*rho_water*0.5*u_HX**2))/1000
     
     return p_drop
+
+# Cycles that circulate an NH3-H2O solution. Only part of it (the separator
+# split ratio) reaches the turbine; the rest returns to the absorber as lean
+# liquid through the recuperator.
+MIXTURE_CYCLES = ('kalina', 'uehara')
+
+def _mixture_cycle(inputs):
+    """The thermodynamic cycle of ``inputs`` if it is a mixture cycle, else None."""
+    cycle = inputs.get('thermodynamic_cycle')
+    if cycle is not None and hasattr(cycle, 'mixture') and hasattr(cycle, 'x_basic'):
+        return cycle
+    return None
+
+def _open_cycle(inputs):
+    """True if ``inputs`` describes the open (flash-steam) cycle."""
+    from ..core.cycles import RankineOpenCycle
+    return isinstance(inputs.get('thermodynamic_cycle'), RankineOpenCycle)
+
+def _nh3_polynomial_pressure(T):
+    """Saturation pressure [bar] of ammonia, the polynomial of the original pyOTEC."""
+    return 0.00002196*T**3+0.00193103*T**2+0.1695763*T+4.25739601
+
+def pure_fluid_saturation_pressure(T,inputs):
+    """Saturation pressure [bar] at ``T`` [°C] of the working fluid of a pure-fluid cycle.
+
+    The working fluid of ``inputs`` when there is one (ammonia, R134a,
+    propane ...), pure water for the open cycle, and the ammonia
+    polynomial of the original pyOTEC only for inputs that name no cycle.
+    Off-design operation used the ammonia polynomial for every fluid, so a
+    plant designed with R134a or with CoolProp ammonia ran at pressures that
+    do not belong to its own design temperatures.
+    """
+    working_fluid = inputs.get('working_fluid')
+    if working_fluid is not None:
+        return working_fluid.saturation_pressure(T)
+    if _open_cycle(inputs):
+        return water_saturation_pressure(T)
+    return _nh3_polynomial_pressure(T)
+
+def working_fluid_pump_flow(m_NH3,enthalpies):
+    """Mass flow through the working-fluid pump for a turbine flow ``m_NH3``.
+
+    A mixture cycle pumps the whole basic solution, of which only the
+    separator split ratio ``f`` reaches the turbine as vapour, so the pump
+    moves ``m_NH3 / f``. Every other cycle pumps what it expands.
+    """
+    if enthalpies.get('cycle_type') in MIXTURE_CYCLES:
+        return m_NH3 / enthalpies['split_ratio']
+    return m_NH3
+
+def working_fluid_pump_power(m_NH3,enthalpies):
+    """Power [kW] the working-fluid pump(s) take in for a turbine flow ``m_NH3``.
+
+    Before the mechanical efficiency. The Uehara cycle has two pumps with
+    different flows; the mixture cycles carry the work per kg of basic
+    solution (``w_pump_basic``).
+    """
+    if enthalpies.get('cycle_type') in MIXTURE_CYCLES:
+        return working_fluid_pump_flow(m_NH3,enthalpies)*enthalpies['w_pump_basic']
+    return working_fluid_pump_flow(m_NH3,enthalpies)*(enthalpies['h_2']-enthalpies['h_1'])
+
+def evaporator_heat(m_NH3,enthalpies):
+    """Heat taken from the warm seawater for a turbine flow ``m_NH3``.
+
+    In a mixture cycle the evaporator heats the whole basic solution from
+    the regenerator exit to the separator (``q_evap_basic`` per kg); the
+    regenerator preheat is not seawater heat.
+    """
+    if enthalpies.get('cycle_type') in MIXTURE_CYCLES:
+        return working_fluid_pump_flow(m_NH3,enthalpies)*enthalpies['q_evap_basic']
+    return m_NH3*(enthalpies['h_3']-enthalpies['h_2'])
+
+def condenser_heat(m_NH3,enthalpies):
+    """Heat given to the cold seawater (negative) for a turbine flow ``m_NH3``.
+
+    In a mixture cycle the condenser cools the absorber outlet, turbine
+    exhaust and lean liquid together (``q_cond_basic`` per kg of basic
+    solution). In the open cycle the steam leaves as fresh water at the
+    condensing temperature (``h_cond_out``), not as the warm liquid it
+    flashed from.
+    """
+    if enthalpies.get('cycle_type') == 'rankine_open':
+        return m_NH3*(enthalpies['h_cond_out']-enthalpies['h_4'])
+    if enthalpies.get('cycle_type') in MIXTURE_CYCLES:
+        return working_fluid_pump_flow(m_NH3,enthalpies)*enthalpies['q_cond_basic']
+    return m_NH3*(enthalpies['h_1']-enthalpies['h_4'])
+
+def mixture_enthalpies(states,cycle_type):
+    """The enthalpies dict of the plant for the states of a mixture cycle.
+
+    ``h_3`` is the turbine inlet and ``h_4`` the outlet of a single stage
+    with the same work per kg of turbine flow, so ``m_NH3*(h_4-h_3)`` is
+    the gross power as for a pure fluid (the Uehara cycle extracts part of
+    the vapour between its stages). ``h_1`` and ``h_2`` are the condenser
+    outlet and the evaporator-pressure pump outlet. Duties and pump work
+    per kg of basic solution go with them, and the working-fluid
+    temperature profiles along both heat exchangers when the states carry
+    them.
+    """
+    split = states['split_ratio']
+    enthalpies = {
+        'h_1': states['h_2'],
+        'h_2': states['h_3'],
+        'h_3': states['h_6'],
+        'h_4': states['h_6'] - states['w_turbine']/split,
+        'split_ratio': split,
+        'q_evap_basic': states['q_evap'],
+        'q_cond_basic': states['q_cond'],
+        'w_pump_basic': states['w_pump'],
+        'cycle_type': cycle_type,
+    }
+    for key in ('evap_q','evap_T','cond_q','cond_T'):
+        if key in states:
+            enthalpies[key] = states[key]
+    return enthalpies
+
+def mixture_cycle_type(cycle):
+    """'kalina' or 'uehara' for a mixture cycle object."""
+    from ..core.cycles import UeharaCycle
+    return 'uehara' if isinstance(cycle, UeharaCycle) else 'kalina'
+
+# Power drawn by the vacuum system that removes the non-condensable gases the
+# seawater releases when it flashes, as a fraction of the power of the steam
+# turbine (the factors of RankineOpenCycle / RankineHybridCycle). Sizing and
+# operation left it out although both cycle classes define it.
+_VACUUM_FACTOR = {'rankine_open': 0.035, 'rankine_hybrid': 0.025}
+
+def secondary_power_factor(enthalpies,inputs):
+    """Electric output of the whole plant over that of the main turbine.
+
+    1 for every cycle but the hybrid, whose flash-steam turbine adds
+    ``inputs['hybrid_secondary_boost']`` (0.10 by default) of the main
+    turbine's power. Sizing applied it and off-design operation did not, so
+    a hybrid plant produced exactly what a closed plant does at every hour.
+    """
+    if enthalpies.get('cycle_type') == 'rankine_hybrid':
+        return 1.0 + inputs.get('hybrid_secondary_boost', 0.10)
+    return 1.0
+
+def vacuum_pump_power(p_gross,enthalpies,inputs):
+    """Vacuum-system power [kW, positive] for a main-turbine output ``p_gross`` [kW, negative]."""
+    cycle_type = enthalpies.get('cycle_type')
+    if cycle_type not in _VACUUM_FACTOR:
+        return 0.0*p_gross
+    factor = inputs.get('vacuum_pump_factor', _VACUUM_FACTOR[cycle_type])
+    steam_turbine = -p_gross*(secondary_power_factor(enthalpies,inputs)-1.0) if cycle_type == 'rankine_hybrid' else -p_gross
+    return factor*steam_turbine
+
+def mixture_design(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs):
+    """Design states of the mixture cycle of ``inputs`` for these seawater conditions.
+
+    The pinch analysis of
+    :meth:`otex.core.cycles._AbsorptionCycle.glide_design` with the
+    pinches of ``inputs`` and its design-pressure overrides.
+    """
+    cycle = _mixture_cycle(inputs)
+    return cycle.glide_design(T_WW_in,T_CW_in,del_T_WW,del_T_CW,
+                              inputs['T_pinch_WW'],inputs['T_pinch_CW'],inputs,
+                              p_evap=inputs.get('p_evap_design'),
+                              p_cond=inputs.get('p_cond_design'))
 
 def saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs):
     """
@@ -49,8 +211,12 @@ def saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inpu
         raise ValueError(f"Empty temperature array detected: T_WW_in has {T_WW_in_arr.size} elements, "
                         f"T_CW_in has {T_CW_in_arr.size} elements. Cannot perform OTEC analysis with empty data.")
 
-    T_evap = np.round(T_WW_in - del_T_WW - inputs['T_pinch_WW'],1)
-    T_cond = np.round(T_CW_in + del_T_CW + inputs['T_pinch_CW'],1)
+    # Exactly the pinch below the warm-water outlet and above the
+    # cold-water outlet. pyOTEC rounded both to 0.1 K, which left the
+    # pinch up to 0.05 K short of its target and made the LCOE a
+    # staircase in the temperature drops.
+    T_evap = T_WW_in - del_T_WW - inputs['T_pinch_WW']
+    T_cond = T_CW_in + del_T_CW + inputs['T_pinch_CW']
 
     # Convert to arrays for consistent handling
     T_evap_arr = np.atleast_1d(T_evap)
@@ -81,69 +247,22 @@ def saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inpu
             T_cond[infeasible_T==1] = np.nan
             T_evap[infeasible_T==1] = np.nan
 
-    # Mixture cycles (Kalina, Uehara) need their own bubble-point pressures,
-    # not the NH3 polynomial. Otherwise p_evap is the pressure where pure NH3
-    # boils at T_evap, but the basic NH3-H2O solution at the same temperature
-    # has a higher bubble point — the cycle then runs at non-physical states.
-    #
-    # Two overrides let mixture cycles decouple pressures from the basic-
-    # solution bubble curve (default). These are the degrees of freedom that
-    # sophisticated Kalina designs use to escape the p_cond = P_sat(T_cond,
-    # x_basic) trap — either by absorber sub-cooling / staged absorption
-    # (letting p_cond fall below bubble) or by pre-superheating the rich
-    # vapor (letting p_evap rise above bubble). Set via inputs:
-    #   inputs['p_evap_design'] : bar, override for evaporator pressure
-    #   inputs['p_cond_design'] : bar, override for condenser pressure
-    # Either may be scalar or array (broadcast against T_evap/T_cond).
-    cycle = inputs.get('thermodynamic_cycle')
-    if cycle is not None and hasattr(cycle, 'mixture') and hasattr(cycle, 'x_basic'):
-        mixture = cycle.mixture
-        x_basic = cycle.x_basic
-        # Bubble point of the basic solution at the evaporator/absorber temps
-        T_evap_arr_calc = np.atleast_1d(T_evap)
-        T_cond_arr_calc = np.atleast_1d(T_cond)
-        p_evap_flat = np.array([
-            mixture.saturation_pressure(t, x_basic) if np.isfinite(t) else np.nan
-            for t in T_evap_arr_calc.ravel()
-        ])
-        p_cond_flat = np.array([
-            mixture.saturation_pressure(t, x_basic) if np.isfinite(t) else np.nan
-            for t in T_cond_arr_calc.ravel()
-        ])
-        p_evap = p_evap_flat.reshape(T_evap_arr_calc.shape)
-        p_cond = p_cond_flat.reshape(T_cond_arr_calc.shape)
-        if np.isscalar(T_evap):
-            p_evap = float(p_evap)
-            p_cond = float(p_cond)
-        # Apply user overrides if provided. Callers must ensure physical
-        # feasibility (p_cond too low → absorber cannot condense; p_evap too
-        # high → separator won't fill), the calculation itself does not
-        # enforce a hard bound — infeasible designs surface as NaN P_net in
-        # the sizing loop and are naturally rejected by any optimizer.
-        p_evap_ovr = inputs.get('p_evap_design')
-        p_cond_ovr = inputs.get('p_cond_design')
-        if p_evap_ovr is not None:
-            p_evap = np.broadcast_to(np.asarray(p_evap_ovr, dtype=float),
-                                     np.shape(p_evap)).copy()
-            if np.isscalar(T_evap):
-                p_evap = float(np.asarray(p_evap).ravel()[0])
-        if p_cond_ovr is not None:
-            p_cond = np.broadcast_to(np.asarray(p_cond_ovr, dtype=float),
-                                     np.shape(p_cond)).copy()
-            if np.isscalar(T_cond):
-                p_cond = float(np.asarray(p_cond).ravel()[0])
-    elif 'working_fluid' in inputs and inputs['working_fluid'] is not None:
-        working_fluid = inputs['working_fluid']
-        p_evap = working_fluid.saturation_pressure(T_evap)
-        p_cond = working_fluid.saturation_pressure(T_cond)
-    else:
-        # Legacy NH3 polynomial correlation (original implementation)
-        p_evap = 0.00002196*T_evap**3+0.00193103*T_evap**2+0.1695763*T_evap+4.25739601
-        p_cond = 0.00002196*T_cond**3+0.00193103*T_cond**2+0.1695763*T_cond+4.25739601
+    # Mixture cycles (Kalina, Uehara): the separator and condenser-outlet
+    # temperatures come from the pinch analysis along both heat exchangers
+    # (the working fluid changes temperature as it boils and condenses),
+    # and the pressures with them. inputs['p_evap_design'] and
+    # inputs['p_cond_design'] [bar] fix a pressure instead; see
+    # :meth:`otex.core.cycles._AbsorptionCycle.glide_design`.
+    cycle = _mixture_cycle(inputs)
+    if cycle is not None:
+        design = mixture_design(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs)
+        return design['T_evap'],design['T_cond'],design['p_evap'],design['p_cond']
+    p_evap = pure_fluid_saturation_pressure(T_evap,inputs)
+    p_cond = pure_fluid_saturation_pressure(T_cond,inputs)
 
     return T_evap,T_cond,p_evap,p_cond
 
-def enthalpies_entropies(p_evap,p_cond,inputs):
+def enthalpies_entropies(p_evap,p_cond,inputs,T_evap=None,T_cond=None):
     """
     Calculate cycle enthalpies and entropies
 
@@ -155,9 +274,22 @@ def enthalpies_entropies(p_evap,p_cond,inputs):
         p_evap: Evaporator pressure [bar]
         p_cond: Condenser pressure [bar]
         inputs: Dictionary with parameters (may include 'thermodynamic_cycle')
+        T_evap: Evaporator temperature [°C]. Used by the mixture cycles
+            (Kalina, Uehara), where a pressure does not fix the temperature:
+            a sub-cooled absorber outlet or a chosen separator pressure
+            belong to the same pressure as a different saturated state.
+            Without it the temperature is taken from the design rule of the
+            cycle. Pure-fluid cycles take the saturation temperature of
+            ``p_evap`` when it is not given.
+        T_cond: Condenser temperature [°C], as ``T_evap``.
 
     Returns:
-        Dictionary with h_1, h_2, h_3, h_4
+        Dictionary with h_1, h_2, h_3, h_4. ``h_3`` and ``h_4`` are the
+        turbine inlet and outlet. Mixture cycles add the split ratio, the
+        duties and pump work per kg of basic solution and the temperature
+        profiles (:func:`mixture_enthalpies`); use :func:`evaporator_heat`,
+        :func:`condenser_heat` and :func:`working_fluid_pump_power` to turn
+        the dictionary into duties and powers.
     """
 
     # Check if modern thermodynamic cycle object is available
@@ -165,84 +297,45 @@ def enthalpies_entropies(p_evap,p_cond,inputs):
         cycle = inputs['thermodynamic_cycle']
         cycle_name = cycle.name.lower() if hasattr(cycle, 'name') else ''
 
-        # Get temperatures from pressures using working fluid
+        # Temperatures not given: the saturation temperatures of the
+        # pressures. Sizing and operation give them, so the pressures need
+        # not be inverted again.
         if 'working_fluid' in inputs and inputs['working_fluid'] is not None:
             working_fluid = inputs['working_fluid']
-            T_evap = working_fluid.saturation_temperature(p_evap)
-            T_cond = working_fluid.saturation_temperature(p_cond)
-        elif ('kalina' in cycle_name or 'uehara' in cycle_name) and hasattr(cycle, 'mixture'):
-            # Kalina/Uehara cycle: use internal NH3-H2O mixture for temperature calculation
-            # Use basic solution concentration for saturation temperature
-            x_basic = getattr(cycle, 'x_basic', 0.7)
-
-            # Handle arrays of any shape by flattening, processing, and reshaping
-            p_evap_arr = np.asarray(p_evap)
-            p_cond_arr = np.asarray(p_cond)
-            original_shape_evap = p_evap_arr.shape
-            original_shape_cond = p_cond_arr.shape
-
-            # Flatten for element-wise processing
-            p_evap_flat = p_evap_arr.ravel()
-            p_cond_flat = p_cond_arr.ravel()
-
-            # Calculate saturation temperatures for each pressure
-            T_evap_flat = np.array([cycle.mixture.saturation_temperature(p, x_basic) for p in p_evap_flat])
-            T_cond_flat = np.array([cycle.mixture.saturation_temperature(p, x_basic) for p in p_cond_flat])
-
-            # Reshape to original shape
-            T_evap = T_evap_flat.reshape(original_shape_evap)
-            T_cond = T_cond_flat.reshape(original_shape_cond)
-
-            # Return to scalar if input was scalar
-            if np.isscalar(p_evap):
-                T_evap = float(T_evap)
-                T_cond = float(T_cond)
+            if T_evap is None:
+                T_evap = working_fluid.saturation_temperature(p_evap)
+            if T_cond is None:
+                T_cond = working_fluid.saturation_temperature(p_cond)
+        elif _mixture_cycle(inputs) is not None:
+            # Kalina/Uehara cycle: a pressure does not fix the temperature
+            # (a sub-cooled condenser outlet, a separator at another split
+            # ratio). Without temperatures the split ratio and the bubble
+            # point fix them.
+            if T_evap is None:
+                T_evap = np.nan
+            if T_cond is None:
+                T_cond = np.nan
+        elif _open_cycle(inputs):
+            # Open cycle: the seawater flashes and condenses as pure water.
+            # The temperatures used to come from a linear inversion of the
+            # ammonia pressure polynomial applied to ammonia pressures, which
+            # put a 24 degC flash chamber at 32.4 degC.
+            if T_evap is None:
+                T_evap = water_saturation_temperature(p_evap)
+            if T_cond is None:
+                T_cond = water_saturation_temperature(p_cond)
         else:
-            # Fallback: estimate temperature (inverse of pressure correlation for NH3)
-            # This is approximate for legacy support
-            T_evap = (p_evap - 4.25739601) / 0.1695763  # Linear approximation
-            T_cond = (p_cond - 4.25739601) / 0.1695763
+            raise ValueError(
+                f"Cannot derive temperatures from pressures for cycle {cycle_name!r}: "
+                "pass T_evap and T_cond, or give the cycle a working fluid."
+            )
 
         # Calculate cycle states using modern approach
         states = cycle.calculate_cycle_states(T_evap, T_cond, p_evap, p_cond, inputs)
 
         # Map states based on cycle type (cycle_name already defined above)
-        if 'uehara' in cycle_name or 'two-stage' in cycle_name:
-            # Uehara cycle: two-stage Rankine with HP and LP loops
-            # Map HP loop states to standard format (primary power generation)
-            # The LP loop contribution will be handled via mass flow calculations
-            enthalpies = {
-                'h_1': states['h_1_HP'],
-                'h_2': states['h_2_HP'],
-                'h_3': states['h_3_HP'],
-                'h_4': states['h_4_HP'],
-                # Store additional states for LP loop calculations
-                'h_5_LP': states.get('h_5_LP', states['h_1_HP']),
-                'h_6_LP': states.get('h_6_LP', states['h_2_HP']),
-                'h_7_LP': states.get('h_7_LP', states['h_3_HP']),
-                'h_8_LP': states.get('h_8_LP', states['h_4_HP']),
-                'p_int': states.get('p_int', np.sqrt(p_evap * p_cond)),
-                'cycle_type': 'uehara',
-            }
-
-        elif 'kalina' in cycle_name:
-            # Kalina KCS-11 (faithful single-loop implementation):
-            # State 1: absorber exit (basic liquid)
-            # State 2: pump exit
-            # State 5: turbine inlet (separator rich vapor)  - was h_7 in the
-            #          previous implementation; aliased via h_7_legacy.
-            # State 7: turbine exit                          - was h_10.
-            # State 4: two-phase basic at separator inlet
-            enthalpies = {
-                'h_1': states['h_1'],
-                'h_2': states['h_2'],
-                'h_3': states.get('h_7_legacy', states.get('h_5')),
-                'h_4': states.get('h_10_legacy', states.get('h_7')),
-                'h_evap_in': states.get('h_3', states['h_2']),
-                'h_evap_out': states.get('h_4', states.get('h_5')),
-                'split_ratio': states.get('split_ratio', 0.30),
-                'cycle_type': 'kalina',
-            }
+        if _mixture_cycle(inputs) is not None:
+            enthalpies = mixture_enthalpies(states, mixture_cycle_type(cycle))
 
         elif 'hybrid' in cycle_name:
             # Rankine Hybrid (Open-Closed): the primary loop states are
@@ -261,8 +354,21 @@ def enthalpies_entropies(p_evap,p_cond,inputs):
                 'cycle_type': 'rankine_hybrid',
             }
 
+        elif _open_cycle(inputs):
+            # Open cycle: the steam forms from liquid at the flash
+            # temperature (h_1 = h_2, no working-fluid pump) and leaves the
+            # condenser as fresh water at T_cond (h_cond_out).
+            enthalpies = {
+                'h_1': states['h_1'],
+                'h_2': states['h_2'],
+                'h_3': states['h_3'],
+                'h_4': states['h_4'],
+                'h_cond_out': states['h_cond_out'],
+                'cycle_type': 'rankine_open',
+            }
+
         else:
-            # Standard Rankine cycles (closed, open)
+            # Closed Rankine cycle
             enthalpies = {
                 'h_1': states['h_1'],
                 'h_2': states['h_2'],

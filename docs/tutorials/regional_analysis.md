@@ -345,11 +345,20 @@ for cycle in cycles:
     )
 ```
 
-Kalina and Uehara use an ammonia-water mixture whose properties are far
-more expensive to evaluate: sizing a plant takes about 50 times longer
-than with the Rankine cycle. Expect a regional run with these cycles to
-take far longer than the Rankine one (over 40 minutes for Jamaica, against
-about 4).
+Kalina and Uehara run on an ammonia-water mixture (95 % ammonia by
+default, `ammonia_concentration` in `CycleConfig`), which boils and
+condenses over a range of temperatures. The plant sizes both heat
+exchangers along the temperature profiles of the seawater and of the
+mixture, and places the separator and the condenser outlet as far as
+the pinch allows, so the mixture gets credit for following the seawater
+temperature. With the temperature drops chosen per site, Kalina comes
+out 10 to 12 % below the ammonia Rankine cycle in LCOE at warm water of
+26-29 °C and cold water near 5 °C, and Uehara about 0.6 % below Kalina.
+
+The design search of the mixture cycles makes a regional run about twice
+as long as with the Rankine cycle: for 2103 sites over one year, about
+10 to 11 minutes of computation with Kalina or Uehara against 5.5 with
+closed Rankine on one core, before the data download and preprocessing.
 
 ### Multi-Year Analysis
 

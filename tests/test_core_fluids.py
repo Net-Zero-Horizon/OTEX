@@ -3,8 +3,8 @@
 Tests for otex.core.fluids module.
 """
 
-import pytest
 import numpy as np
+import pytest
 from otex.core.fluids import get_working_fluid
 
 
@@ -73,6 +73,19 @@ class TestAmmoniaProperties:
         # At 10 bar, T_sat should be around 25°C (298 K)
         # The polynomial returns Kelvin
         assert 290 < T_val < 310 or 17 < T_val < 37  # K or °C
+
+    def test_saturation_temperature_inverts_every_element(self, ammonia):
+        """Regression: the polynomial was inverted with ``fsolve`` over the
+        first axis, so a 2-D pressure gave every row the temperature of its
+        first element, and a NaN pressure warned."""
+        import warnings
+        T = np.array([[5.0, 12.3, np.nan], [21.95, 28.7, 30.0]])
+        p = np.reshape(ammonia.saturation_pressure(T), T.shape)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            back = ammonia.saturation_temperature(p)
+        np.testing.assert_allclose(back, T, atol=1e-9)
+        assert back.shape == T.shape
 
     def test_enthalpy_liquid(self, ammonia):
         """Liquid enthalpy should be calculable."""
@@ -205,3 +218,45 @@ class TestFluidPhysicalConsistency:
         # Latent heat should decrease with temperature
         for i in range(len(T) - 1):
             assert L[i + 1] < L[i]
+
+
+class TestWaterSaturation:
+    """IAPWS-IF97 region 4, used by the open cycle."""
+
+    def test_verification_value(self):
+        """IAPWS-IF97 Table 35: 300 K -> 0.353658941e-2 MPa."""
+        from otex.core.fluids import water_saturation_pressure
+        assert water_saturation_pressure(26.85) == pytest.approx(0.0353658941, rel=1e-8)
+
+    @pytest.mark.parametrize('T', [0.01, 5.0, 15.0, 25.0, 35.0, 100.0])
+    def test_against_coolprop(self, T):
+        CP = pytest.importorskip('CoolProp.CoolProp')
+        from otex.core.fluids import water_saturation_pressure
+        reference = CP.PropsSI('P', 'T', T + 273.15, 'Q', 0, 'Water') / 1e5
+        assert water_saturation_pressure(T) == pytest.approx(reference, rel=2e-4)
+
+    def test_round_trip(self):
+        from otex.core.fluids import water_saturation_pressure, water_saturation_temperature
+        T = np.linspace(1.0, 40.0, 40)
+        np.testing.assert_allclose(water_saturation_temperature(water_saturation_pressure(T)), T,
+                                   atol=1e-9)
+
+
+class TestOpenCycleBelowCarnot:
+    """Regression: the open cycle took its temperatures from a straight
+    line through the ammonia curve and flashed 3 K below the evaporator,
+    and its thermal efficiency came out above the Carnot limit."""
+
+    def test_plant(self):
+        from otex.config import parameters_and_constants
+        from otex.plant.sizing import otec_sizing
+
+        inputs = parameters_and_constants(p_gross=-50000, cycle_type='rankine_open')
+        plant = otec_sizing(np.array([28.0, 26.0]), np.array([5.0, 6.0]), 3.0, 3.0,
+                            inputs, 'low_cost')
+        T_evap, T_cond = np.ravel(plant['T_evap_nom']), np.ravel(plant['T_cond_nom'])
+        np.testing.assert_allclose(T_evap, [24.0, 22.0])
+        carnot = 1.0 - (T_cond + 273.15) / (T_evap + 273.15)
+        efficiency = -inputs['p_gross'] / np.ravel(plant['Q_evap_nom'])
+        assert np.all(efficiency < carnot)
+        assert np.all(efficiency > 0.6 * carnot)

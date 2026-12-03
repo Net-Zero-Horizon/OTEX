@@ -166,226 +166,379 @@ class TestCycleNames:
 
 
 # ---------------------------------------------------------------------------
-# Carnot bound regression tests
+# Kalina / Uehara: Carnot bound, balances, feasibility and validation
 # ---------------------------------------------------------------------------
 
-# Both Kalina and Uehara previously violated the Carnot limit by 5-6x because
-# the turbine outlet enthalpy was approximated as
-#     h_out_isen = h_in - 0.5 * (h_in - h_liquid_at_outlet)
-# which folds the latent heat of condensation (~1100 kJ/kg for NH3) into the
-# turbine work. The fix uses the entropy-balance form
-#     x_isen = (s_in - s_f) / (s_g - s_f);  h_isen = h_f + x_isen * (h_g - h_f)
-# This regression test guards against the bogus approximation reappearing.
+# Both cycles have exceeded the Carnot limit twice: first because the turbine
+# outlet enthalpy folded the latent heat of condensation into the turbine
+# work, later because the vapour properties of the mixture did not depend on
+# pressure. The tests below hold the cycles to the limit of their own loop
+# temperatures, which is stricter than the seawater temperatures. States
+# follow Uehara, Ikegami & Nishida (1998): 2 condenser outlet, 5 separator,
+# 6 rich vapour, 7 lean liquid, 10 turbine outlet; Uehara adds 11 (outlet
+# of the high-pressure stage), 13 and 15 (feed heater).
 
-import numpy as np
 import pytest
+
+MIXTURE_CYCLES = ['kalina', 'uehara']
+T_EVAP, T_COND = 24.0, 9.0
+
+
+def _mixture_run(name, x_basic, split, T_evap=T_EVAP, T_cond=T_COND, **overrides):
+    """States and flows of a 100 MW (gross) mixture cycle between a
+    separator at ``T_evap`` and a condenser outlet at ``T_cond``."""
+    from otex.core.cycles import KalinaCycle, UeharaCycle
+
+    cycle = {'kalina': KalinaCycle, 'uehara': UeharaCycle}[name](ammonia_concentration=x_basic)
+    inputs = {
+        'eff_isen_turb': 0.82, 'eff_isen_pump': 0.80, 'eff_pump_NH3_mech': 0.95,
+        f'{name}_split_ratio': split, f'{name}_regen_approach_K': 5.0,
+        **overrides,
+    }
+    states = cycle.calculate_cycle_states(T_evap, T_cond, np.nan, np.nan, inputs)
+    flows = cycle.calculate_mass_flow(-100000, states)
+    return cycle, inputs, states, flows
+
+
+def _efficiency(states):
+    """Net work of the fluid over the heat taken from the warm seawater."""
+    return (states['w_turbine'] - states['w_pump']) / states['q_evap']
 
 
 class TestCarnotBound:
-    """Cycle thermal efficiency must respect the external Carnot limit."""
+    """Kalina and Uehara stay below the Carnot limit of their own loop."""
+
+    CARNOT = (T_EVAP - T_COND) / (T_EVAP + 273.15)
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    @pytest.mark.parametrize('x_basic,split', [
+        (0.70, 0.10), (0.85, 0.20), (0.90, 0.30), (0.95, 0.30), (0.95, 0.70), (0.99, 0.50)])
+    @pytest.mark.parametrize('machines', [0.82, 1.0])
+    def test_efficiency_below_carnot(self, name, x_basic, split, machines):
+        """Even with ideal machines: the mixture model gave them 1.5 times
+        the Carnot efficiency while its vapour ignored the pressure."""
+        _, _, states, _ = _mixture_run(name, x_basic, split, eff_isen_turb=machines,
+                                       eff_isen_pump=machines)
+        assert 0 < _efficiency(states) < self.CARNOT
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    @pytest.mark.parametrize('x_basic,split', [(0.85, 0.20), (0.95, 0.30)])
+    def test_efficiency_at_otec_conditions(self, name, x_basic, split):
+        """3-4 % with real machines: 60-75 % of the 5.05 % Carnot limit."""
+        _, _, states, _ = _mixture_run(name, x_basic, split)
+        assert 0.030 <= _efficiency(states) <= 0.040
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    def test_lean_solution_leaves_little_for_the_turbine(self, name):
+        """At 70 % ammonia boiling 30 % of the solution at 24 degC needs a
+        pressure barely above the absorber's, so the cycle is all but idle."""
+        _, _, lean, _ = _mixture_run(name, 0.70, 0.30)
+        _, _, rich, _ = _mixture_run(name, 0.95, 0.30)
+        assert lean['p_evap'] - lean['p_cond'] < 0.2 * (rich['p_evap'] - rich['p_cond'])
+        assert _efficiency(lean) < 0.25 * _efficiency(rich)
+
+    def test_turbine_drop_matches_the_pressure_ratio(self):
+        """48 kJ/kg between 9.07 and 5.66 bar with an 82 % turbine. Ammonia
+        alone gives 49 between its own saturation pressures at 24 and
+        9 degC (9.73 and 5.94 bar); earlier models gave 525 and then 81."""
+        _, _, states, _ = _mixture_run('kalina', 0.95, 0.30)
+        assert states['p_evap'] == pytest.approx(9.068, abs=0.005)
+        assert states['p_cond'] == pytest.approx(5.661, abs=0.005)
+        assert states['h_6'] - states['h_10'] == pytest.approx(48.5, abs=1.0)
+
+
+class TestUeharaTopology:
+    """Uehara is not a Kalina cycle with a two-stage turbine: part of the
+    vapour leaves between the stages, heats the condensate in a feed heater
+    and joins it, so the condenser carries less flow at a leaner
+    composition than the evaporator."""
 
     @staticmethod
-    def _carnot_external(T_WW_C, T_CW_C):
-        T_h, T_c = T_WW_C + 273.15, T_CW_C + 273.15
-        return (T_h - T_c) / T_h
+    def _run(**overrides):
+        return _mixture_run('uehara', 0.95, 0.30, **overrides)
+
+    def test_extraction_between_the_stages(self):
+        _, _, states, flows = self._run()
+        assert states['p_cond'] < states['p_ext'] < states['p_evap']
+        assert states['h_6'] > states['h_11'] > states['h_10']
+        assert 0.0 < states['extraction_ratio'] < states['split_ratio']
+        assert flows['m_extraction'] == pytest.approx(states['extraction_ratio'] * flows['m_basic'])
+        assert flows['m_cond'] + flows['m_extraction'] == pytest.approx(flows['m_basic'])
+        # The turbine work counts the extracted vapour in the first stage only.
+        V, omega = states['split_ratio'], states['extraction_ratio']
+        assert states['w_turbine'] == pytest.approx(
+            V * (states['h_6'] - states['h_11']) + (V - omega) * (states['h_11'] - states['h_10']))
+
+    def test_feed_heater_balances(self):
+        """Mass, ammonia and energy balances of the feed heater; by default
+        it delivers saturated liquid at the extraction pressure."""
+        cycle, _, states, _ = self._run()
+        omega, y = states['extraction_ratio'], states['y_rich']
+        assert (1.0 - omega) * states['x_cond'] + omega * y == pytest.approx(0.95, abs=1e-12)
+        assert states['x_cond'] < 0.95
+        assert states['h_15'] == pytest.approx(
+            (1.0 - omega) * states['h_13'] + omega * states['h_11'], rel=1e-12)
+        mix = cycle.mixture
+        T_sat = mix.saturation_temperature(states['p_ext'], 0.95)
+        assert states['T_15'] == pytest.approx(T_sat, abs=1e-6)
+        assert states['h_15'] == pytest.approx(mix.enthalpy_liquid(T_sat, states['p_ext'], 0.95),
+                                               abs=1e-4)
+
+    def test_condenser_holds_the_leaner_condensate(self):
+        """The condensate is leaner than the basic solution, so its bubble
+        pressure at the same temperature is lower than Kalina's."""
+        cycle, _, uehara, _ = self._run()
+        _, _, kalina, _ = _mixture_run('kalina', 0.95, 0.30)
+        assert uehara['p_cond'] == pytest.approx(
+            cycle.mixture.saturation_pressure(T_COND, uehara['x_cond']), rel=1e-9)
+        assert uehara['p_cond'] < kalina['p_cond']
+
+    def test_given_extraction_ratio(self):
+        """``uehara_extraction_ratio`` sets the extraction instead of the
+        saturated-heater rule; without extraction the turbine work is that
+        of the same expansion in one line."""
+        _, _, states, _ = self._run(uehara_extraction_ratio=0.01)
+        assert states['extraction_ratio'] == pytest.approx(0.01)
+        assert np.isfinite(states['w_turbine'])
+        _, _, none, _ = self._run(uehara_extraction_ratio=0.0)
+        _, _, kalina, _ = _mixture_run('kalina', 0.95, 0.30)
+        assert none['x_cond'] == pytest.approx(0.95)
+        assert none['p_cond'] == pytest.approx(kalina['p_cond'], rel=1e-9)
+        # Two stages with the same efficiency recover a little (reheat).
+        assert kalina['w_turbine'] < none['w_turbine'] < 1.01 * kalina['w_turbine']
+
+    def test_too_much_extraction_does_not_run(self):
+        """More vapour than the heater can condense leaves pump 2 with a
+        two-phase inlet."""
+        _, _, states, _ = self._run()
+        _, _, more, _ = self._run(uehara_extraction_ratio=1.5 * states['extraction_ratio'])
+        assert np.isnan(more['w_turbine'])
+
+    @pytest.mark.parametrize('key,value', [
+        ('uehara_extraction_pressure_fraction', 0.0),
+        ('uehara_extraction_pressure_fraction', 1.0),
+        ('uehara_extraction_ratio', -0.1),
+        ('uehara_extraction_ratio', 1.0)])
+    def test_parameters_outside_their_range(self, key, value):
+        with pytest.raises(ValueError, match=key):
+            self._run(**{key: value})
+
+
+class TestIkegami2006Validation:
+    """Ikegami, Yasunaga & Harada (2006), Bull. Soc. Sea Water Sci. Jpn.
+    60(1), 39-46, Tables 1-2: separator at 0.8 MPa and 25 degC, condenser
+    outlet at 10 degC, ideal turbine and pumps. Case H has an ideal
+    regenerator, case L none. Their enthalpies are 200 kJ/kg above the
+    reference of :mod:`otex.core.mixtures`; the efficiencies are given to
+    0.01 points, the pressures to 0.01 MPa."""
+
+    IDEAL = {'eff_isen_turb': 1.0, 'eff_isen_pump': 1.0}
+    CASES = {
+        # x_basic, regenerator approach [K], paper: p_low, p_ext [bar],
+        # split, extraction ratio, eta Kalina, eta Uehara [%], h_1, h_10, h_11
+        'H': (0.820, 0.0, 5.08, 5.26, 0.1115, 0.0039, 4.25, 4.27, 253.7, 1441.8, 1446.2),
+        'L': (0.856, 100.0, 5.31, 6.55, 0.2894, 0.0232, 3.52, 3.65, 521.7, 1447.3, 1473.6),
+    }
+
+    @pytest.mark.parametrize('case', CASES)
+    def test_kalina(self, case):
+        from otex.core.cycles import KalinaCycle
+
+        x, approach, p_low, _, split, _, eta, _, _, _, _ = self.CASES[case]
+        states = KalinaCycle(x).calculate_cycle_states(
+            25.0, 10.0, 8.0, np.nan, {**self.IDEAL, 'kalina_regen_approach_K': approach})
+        assert states['split_ratio'] == pytest.approx(split, abs=5e-4)
+        assert states['p_cond'] == pytest.approx(p_low, abs=0.05)
+        assert 100 * _efficiency(states) == pytest.approx(eta, abs=0.015)
+
+    @pytest.mark.parametrize('case', CASES)
+    def test_uehara(self, case):
+        """At the paper's extraction pressure the saturated-heater rule
+        gives the paper's extraction ratio, states and efficiency."""
+        from otex.core.cycles import UeharaCycle
+
+        x, approach, p_low, p_ext, split, omega, _, eta, h_1, h_10, h_11 = self.CASES[case]
+        states = UeharaCycle(x).calculate_cycle_states(25.0, 10.0, 8.0, np.nan, {
+            **self.IDEAL, 'uehara_regen_approach_K': approach,
+            'uehara_extraction_pressure_fraction': (p_ext - p_low) / (8.0 - p_low)})
+        assert states['split_ratio'] == pytest.approx(split, abs=5e-4)
+        assert states['p_ext'] == pytest.approx(p_ext, abs=0.01)
+        assert states['extraction_ratio'] == pytest.approx(omega, abs=3e-4)
+        assert 100 * _efficiency(states) == pytest.approx(eta, abs=0.015)
+        for key, paper in (('h_1', h_1), ('h_10', h_10), ('h_11', h_11)):
+            assert states[key] + 200.0 == pytest.approx(paper, abs=0.5), key
+
+    @pytest.mark.parametrize('case', CASES)
+    def test_uehara_beats_kalina(self, case):
+        """The extraction is worth more without a regenerator (case L)."""
+        from otex.core.cycles import KalinaCycle, UeharaCycle
+
+        x, approach, p_low, p_ext, *_ = self.CASES[case]
+        kalina = KalinaCycle(x).calculate_cycle_states(
+            25.0, 10.0, 8.0, np.nan, {**self.IDEAL, 'kalina_regen_approach_K': approach})
+        uehara = UeharaCycle(x).calculate_cycle_states(25.0, 10.0, 8.0, np.nan, {
+            **self.IDEAL, 'uehara_regen_approach_K': approach,
+            'uehara_extraction_pressure_fraction': (p_ext - p_low) / (8.0 - p_low)})
+        gain = _efficiency(uehara) - _efficiency(kalina)
+        assert gain > 0
+        assert (gain > 0.001) == (case == 'L')
+
+
+class TestMixtureCycleBalances:
+
+    CASES = [(0.85, 0.20), (0.95, 0.30), (0.99, 0.60)]
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    @pytest.mark.parametrize('x_basic,split', CASES)
+    def test_separator(self, name, x_basic, split):
+        """The split ratio is the vapour fraction of the flash at
+        (T_evap, p_evap), and the two streams add up to the basic solution."""
+        _, _, states, flows = _mixture_run(name, x_basic, split)
+        f = states['split_ratio']
+        assert f == pytest.approx(split, abs=1e-9)
+        assert f * states['y_rich'] + (1 - f) * states['x_lean'] == pytest.approx(x_basic, abs=1e-12)
+        assert states['x_lean'] < x_basic < states['y_rich']
+        assert flows['m_rich'] + flows['m_lean'] == pytest.approx(flows['m_basic'])
+        assert flows['m_rich'] == pytest.approx(split * flows['m_basic'])
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    @pytest.mark.parametrize('x_basic,split', CASES)
+    def test_regenerator(self, name, x_basic, split):
+        cycle, _, states, flows = _mixture_run(name, x_basic, split)
+        taken = flows['m_basic'] * (states['h_4'] - states['h_3'])
+        given = flows['m_lean'] * (states['h_7'] - states['h_8'])
+        assert taken == pytest.approx(given, rel=1e-12)
+        assert given > 0
+        assert cycle.calculate_heat_transfer(flows, states)[2] == pytest.approx(given)
+        assert states['T_8'] == pytest.approx(states['T_3'] + 5.0)
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    @pytest.mark.parametrize('x_basic,split', CASES)
+    def test_first_law(self, name, x_basic, split):
+        """Heat in minus heat out equals turbine work minus pump work."""
+        cycle, inputs, states, flows = _mixture_run(name, x_basic, split)
+        Q_evap, Q_cond, _ = cycle.calculate_heat_transfer(flows, states)
+        pump = cycle.calculate_pump_power(flows, states, inputs) * inputs['eff_pump_NH3_mech']
+        turbine = flows['m_basic'] * states['w_turbine']
+
+        assert turbine == pytest.approx(100000)
+        assert Q_evap - Q_cond == pytest.approx(turbine - pump, rel=1e-10)
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    def test_pressures_and_temperatures_are_inverse(self, name):
+        cycle, inputs, states, _ = _mixture_run(name, 0.95, 0.30)
+        back = cycle.calculate_cycle_states(np.nan, np.nan, states['p_evap'], states['p_cond'],
+                                            inputs)
+        assert back['T_evap'] == pytest.approx(T_EVAP, abs=1e-6)
+        assert back['T_cond'] == pytest.approx(T_COND, abs=1e-5)
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    def test_profiles(self, name):
+        """The evaporator profile runs from the regenerator outlet to the
+        separator and the condenser profile from the condenser outlet to
+        the absorber outlet, both monotonic in temperature."""
+        _, _, states, _ = _mixture_run(name, 0.95, 0.30)
+        for side, low, high in (('evap', 'T_4', 'T_evap'), ('cond', 'T_cond', 'T_1')):
+            q, T = states[f'{side}_q'], states[f'{side}_T']
+            assert q[0] == 0.0 and q[-1] == pytest.approx(1.0)
+            assert np.all(np.diff(q) >= 0) and np.all(np.diff(T) >= -1e-9)
+            assert T[0] == pytest.approx(states[low], abs=1e-6)
+            assert T[-1] == pytest.approx(states[high], abs=1e-6)
+
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    def test_glide_grows_with_the_split_ratio(self, name):
+        """Boiling 30 % of a 95 % solution leaves the vapour close to the
+        liquid's composition: under 1 K of glide, a Rankine cycle with a
+        leaner turbine flow. Boiling 70 % spreads it over about 4 K, what
+        the seawater gives up in a 4-5 K exchanger."""
+        for split, low, high in ((0.30, 0.3, 1.0), (0.70, 3.0, 5.0)):
+            _, _, states, _ = _mixture_run(name, 0.95, split)
+            assert low < states['T_evap'] - states['T_bubble_evap'] < high, split
+            assert low < states['T_1'] - states['T_cond'] < high, split
+
+
+class TestMixtureCycleFeasibility:
+    """States the loop cannot hold come back as NaN instead of a number."""
 
     @staticmethod
-    def _otec_inputs():
-        # Realistic OTEC operating point (Caribbean-like)
-        return {
-            "T_evap": 24.0, "T_cond": 9.0,
-            "p_evap": 9.7,  "p_cond": 6.1,
-            "T_WW": 27.0,   "T_CW": 6.0,
-            "kwargs": {
-                "eff_isen_turb": 0.82,
-                "eff_isen_pump": 0.80,
-                "rho_NH3": 640,
-                "eff_pump_NH3_mech": 0.95,
-                "p_gross": -100000,
-            },
-        }
+    def _states(name, p_evap, p_cond, x_basic=0.95, T_cond=T_COND):
+        from otex.core.cycles import get_thermodynamic_cycle
+        cycle = get_thermodynamic_cycle(name, ammonia_concentration=x_basic)
+        return cycle, cycle.calculate_cycle_states(T_EVAP, T_cond, p_evap, p_cond, {})
 
-    def test_kalina_does_not_violate_carnot(self):
-        """Faithful KCS-11 (separator + recuperator + absorber) must
-        respect the external Carnot limit."""
-        from otex.core.cycles import KalinaCycle
-        from otex.core.mixtures import AmmoniaWaterMixture
-        case = self._otec_inputs()
-        eta_carnot = self._carnot_external(case["T_WW"], case["T_CW"])
-        mix = AmmoniaWaterMixture()
-        x_basic = 0.7
-        p_evap = mix.saturation_pressure(case["T_evap"], x_basic)
-        p_cond = mix.saturation_pressure(case["T_cond"], x_basic)
-        kwargs = {**case["kwargs"], "kalina_split_ratio": 0.30, "kalina_regen_approach_K": 5.0}
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    def test_condenser_pressure_below_the_bubble_pressure(self, name):
+        """Regression: half the bubble pressure used to return a cycle whose
+        absorber outlet was "liquid" 15 K below the cold seawater."""
+        _, bubble = self._states(name, np.nan, np.nan)
+        for factor, runs in ((1.0 + 1e-6, True), (1.05, True), (0.99, False), (0.5, False)):
+            _, states = self._states(name, np.nan, factor * bubble['p_cond'])
+            assert np.isfinite(states['w_turbine']) == runs, factor
+            assert np.isfinite(states['split_ratio']) == runs, factor
 
-        c = KalinaCycle(ammonia_concentration=x_basic)
-        s = c.calculate_cycle_states(case["T_evap"], case["T_cond"], p_evap, p_cond, kwargs)
-        m = c.calculate_mass_flow(-100000, s)
-        Q_evap, _Q_cond, _Q_recup = c.calculate_heat_transfer(m, s)
-        # Single-stage turbine on the rich-vapor branch:
-        #   W_turb = m_rich * (h_5 - h_7)
-        W_turb = m["m_rich"] * (s["h_5"] - s["h_7"])
-        W_pump = c.calculate_pump_power(m, s, kwargs)
-        eta = (abs(W_turb) - abs(W_pump)) / abs(Q_evap)
-        assert eta < eta_carnot, f"Kalina eta={eta:.3f} exceeds Carnot {eta_carnot:.3f}"
-        # Turbine must produce positive work
-        assert s["h_5"] - s["h_7"] > 0, "Kalina turbine produced negative work"
-        # And eta must be physically meaningful (>2.5%) at OTEC ΔT
-        assert eta > 0.025, f"Kalina eta={eta:.3f} unrealistically low"
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    def test_no_vapour_and_no_liquid_in_the_separator(self, name):
+        cycle, _ = self._states(name, 9.0, 5.7)
+        bubble = cycle.mixture.saturation_pressure(T_EVAP, 0.95)
+        dew = cycle.mixture.dew_pressure(T_EVAP, 0.95)
+        p_cond = cycle.mixture.saturation_pressure(T_COND, 0.95)
+        assert dew < p_cond  # so a dry separator also has no turbine drop
 
-    def test_uehara_does_not_violate_carnot(self):
-        """Faithful Uehara (separator + 2-stage turbine + regenerator +
-        absorber) must respect the external Carnot limit."""
-        from otex.core.cycles import UeharaCycle
-        from otex.core.mixtures import AmmoniaWaterMixture
-        case = self._otec_inputs()
-        eta_carnot = self._carnot_external(case["T_WW"], case["T_CW"])
-        # Mixture cycles need the bubble point of the basic solution, not
-        # the pure-NH3 saturation pressure (this is what plant/utils.py
-        # supplies in production code).
-        mix = AmmoniaWaterMixture()
-        x_basic = 0.7
-        p_evap = mix.saturation_pressure(case["T_evap"], x_basic)
-        p_cond = mix.saturation_pressure(case["T_cond"], x_basic)
-        kwargs = {**case["kwargs"], "uehara_split_ratio": 0.20, "uehara_regen_approach_K": 5.0}
+        for p_evap in (1.01 * bubble, 0.99 * dew, p_cond, 0.9 * p_cond):
+            _, states = self._states(name, p_evap, np.nan)
+            assert np.isnan(states['split_ratio']), p_evap
+            assert np.isnan(states['w_turbine']), p_evap
 
-        c = UeharaCycle(ammonia_concentration=x_basic)
-        s = c.calculate_cycle_states(case["T_evap"], case["T_cond"], p_evap, p_cond, kwargs)
-        m = c.calculate_mass_flow(-100000, s)
-        Q_evap, _Q_regen, _Q_cond = c.calculate_heat_transfer(m, s)
-        W_turb = m["m_rich"] * (s["h_5"] - s["h_8"])
-        W_pump = c.calculate_pump_power(m, s, kwargs)
-        eta = (abs(W_turb) - abs(W_pump)) / abs(Q_evap)
-        assert eta < eta_carnot, f"Uehara eta={eta:.3f} exceeds Carnot {eta_carnot:.3f}"
-        # And it must not be trivially small either.
-        assert eta > 0.025, f"Uehara eta={eta:.3f} unrealistically low"
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    @pytest.mark.parametrize('split', [0.0, 1.0, -0.2, 1.5])
+    def test_split_ratio_outside_the_open_interval(self, name, split):
+        from otex.core.cycles import get_thermodynamic_cycle
+        cycle = get_thermodynamic_cycle(name)
+        with pytest.raises(ValueError, match=f'{name}_split_ratio'):
+            cycle.design_pressures(T_EVAP, T_COND, {f'{name}_split_ratio': split})
 
-    def test_uehara_in_literature_band(self):
-        """At canonical OTEC ΔT (24/9 °C, eff_turb 0.82, x_basic=0.85, split
-        f=0.20, 5 K regenerator approach) the Uehara cycle should land in
-        the 3-5% net band reported by Uehara & Ikegami (1990) and later
-        OTEC literature."""
-        from otex.core.cycles import UeharaCycle
-        from otex.core.mixtures import AmmoniaWaterMixture
-        case = self._otec_inputs()
-        mix = AmmoniaWaterMixture()
-        x_basic = 0.85
-        p_evap = mix.saturation_pressure(case["T_evap"], x_basic)
-        p_cond = mix.saturation_pressure(case["T_cond"], x_basic)
-        kwargs = {**case["kwargs"], "uehara_split_ratio": 0.20, "uehara_regen_approach_K": 5.0}
-        c = UeharaCycle(ammonia_concentration=x_basic)
-        s = c.calculate_cycle_states(case["T_evap"], case["T_cond"], p_evap, p_cond, kwargs)
-        m = c.calculate_mass_flow(-100000, s)
-        Q_evap, _, _ = c.calculate_heat_transfer(m, s)
-        W_turb = m["m_rich"] * (s["h_5"] - s["h_8"])
-        W_pump = c.calculate_pump_power(m, s, kwargs)
-        eta = (abs(W_turb) - abs(W_pump)) / abs(Q_evap)
-        assert 0.030 <= eta <= 0.055, (
-            f"Uehara eta={eta:.4f} outside literature band [0.030, 0.055] "
-            "for OTEC ΔT~18K with x_basic=0.85"
-        )
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    def test_shapes_and_repeated_values(self, name):
+        """Scalars give floats; arrays keep their shape, with NaN and
+        repeated temperatures (solved once) in any position."""
+        cycle, inputs, scalar, _ = _mixture_run(name, 0.95, 0.30)
+        assert all(isinstance(scalar[key], float) for key in ('h_1', 'h_5', 'split_ratio'))
 
-    def test_uehara_turbines_produce_positive_work(self):
-        """Both HP and LP turbines must produce positive work per kg of
-        rich vapor. Previously a bad T_int calculation made the LP turbine
-        receive less entropy than its outlet saturated-liquid envelope and
-        the result clipped to a "compression" (negative work)."""
-        from otex.core.cycles import UeharaCycle
-        from otex.core.mixtures import AmmoniaWaterMixture
-        case = self._otec_inputs()
-        mix = AmmoniaWaterMixture()
-        x_basic = 0.7
-        p_evap = mix.saturation_pressure(case["T_evap"], x_basic)
-        p_cond = mix.saturation_pressure(case["T_cond"], x_basic)
-        c = UeharaCycle(ammonia_concentration=x_basic)
-        s = c.calculate_cycle_states(case["T_evap"], case["T_cond"], p_evap, p_cond, case["kwargs"])
-        h_5 = float(np.atleast_1d(s["h_5"])[0])
-        h_7 = float(np.atleast_1d(s["h_7"])[0])
-        h_8 = float(np.atleast_1d(s["h_8"])[0])
-        assert h_5 > h_7, f"HP turbine drop must be positive: h_5={h_5}, h_7={h_7}"
-        assert h_7 > h_8, f"LP turbine drop must be positive: h_7={h_7}, h_8={h_8}"
-        # And the intermediate pressure must lie strictly between the bounds
-        p_int = float(np.atleast_1d(s["p_int"])[0])
-        p_evap_v = float(np.atleast_1d(p_evap)[0]) if hasattr(p_evap, '__iter__') else p_evap
-        p_cond_v = float(np.atleast_1d(p_cond)[0]) if hasattr(p_cond, '__iter__') else p_cond
-        assert p_cond_v < p_int < p_evap_v, (
-            f"p_int={p_int} not between p_cond={p_cond_v} and p_evap={p_evap_v}"
-        )
+        T_evap = np.array([[24.0, np.nan, 26.0], [24.0, 24.0, 26.0]])
+        T_cond = np.full(T_evap.shape, 9.0)
+        states = cycle.calculate_cycle_states(T_evap, T_cond, np.nan, np.nan, inputs)
 
-    def test_uehara_separator_mass_balance(self):
-        """f * y_rich + (1-f) * x_lean must recover x_basic exactly."""
-        from otex.core.cycles import UeharaCycle
-        from otex.core.mixtures import AmmoniaWaterMixture
-        case = self._otec_inputs()
-        mix = AmmoniaWaterMixture()
-        x_basic = 0.7
-        p_evap = mix.saturation_pressure(case["T_evap"], x_basic)
-        p_cond = mix.saturation_pressure(case["T_cond"], x_basic)
-        c = UeharaCycle(ammonia_concentration=x_basic)
-        s = c.calculate_cycle_states(case["T_evap"], case["T_cond"], p_evap, p_cond, case["kwargs"])
-        f = s["split_ratio"]
-        x_recovered = f * float(np.atleast_1d(s["y_rich"])[0]) + (1 - f) * float(np.atleast_1d(s["x_lean"])[0])
-        assert abs(x_recovered - x_basic) < 1e-9, (
-            f"separator mass balance broken: recovered x={x_recovered}, expected {x_basic}"
-        )
+        for key in ('h_1', 'h_3', 'h_5', 'h_10', 'split_ratio', 'w_turbine'):
+            assert states[key].shape == T_evap.shape, key
+            assert np.isnan(states[key][0, 1]), key
+            np.testing.assert_allclose(states[key][[0, 1, 1], [0, 0, 1]], scalar[key],
+                                       rtol=1e-12, err_msg=key)
+            assert states[key][0, 2] == states[key][1, 2], key
+        assert states['h_5'][0, 2] != states['h_5'][0, 0]
+        assert states['evap_T'].shape == T_evap.shape + scalar['evap_T'].shape
 
-    def test_kalina_isentropic_drop_is_physical(self):
-        """The isentropic Δh in the Kalina turbine must be far smaller than
-        the latent heat of condensation. The previous (h_in - h_f_out)/2
-        approximation gave ~640 kJ/kg; a proper entropy-balance gives
-        <250 kJ/kg at OTEC ΔT ~15°C."""
-        from otex.core.cycles import KalinaCycle
-        from otex.core.mixtures import AmmoniaWaterMixture
-        case = self._otec_inputs()
-        mix = AmmoniaWaterMixture()
-        x_basic = 0.7
-        p_evap = mix.saturation_pressure(case["T_evap"], x_basic)
-        p_cond = mix.saturation_pressure(case["T_cond"], x_basic)
-        c = KalinaCycle(ammonia_concentration=x_basic)
-        s = c.calculate_cycle_states(case["T_evap"], case["T_cond"], p_evap, p_cond, case["kwargs"])
-        # Single-stage turbine: inlet h_5 (separator vapor), outlet h_7.
-        delta_h = float(np.atleast_1d(s["h_5"] - s["h_7"])[0])
-        assert 0.0 < delta_h < 250.0, (
-            f"Kalina turbine drop = {delta_h:.1f} kJ/kg; expected <250 kJ/kg "
-            "at OTEC ΔT (the bogus approximation gave ~525 kJ/kg)"
-        )
+    @pytest.mark.parametrize('name', MIXTURE_CYCLES)
+    def test_repeated_calls_follow_the_inputs(self, name):
+        """A cycle object keeps the states it has solved; the turbine
+        efficiency, the split ratio and the composition are part of what
+        it keeps them by."""
+        cycle, inputs, first, _ = _mixture_run(name, 0.95, 0.30)
+        args = (T_EVAP, T_COND, np.nan, np.nan)
 
-    def test_kalina_mass_and_energy_balance(self):
-        """Faithful KCS-11 must close mass and energy balances exactly:
-          - separator: x_basic = f * y_rich + (1-f) * x_lean
-          - recuperator: m_basic * (h_3 - h_2) ≈ m_lean * (h_6 - h_8)
-        The previous implementation used hard-coded approach temperatures
-        and an x_lean formula independent of the split ratio, so neither
-        balance held."""
-        from otex.core.cycles import KalinaCycle
-        from otex.core.mixtures import AmmoniaWaterMixture
-        case = self._otec_inputs()
-        mix = AmmoniaWaterMixture()
-        x_basic = 0.85
-        p_evap = mix.saturation_pressure(case["T_evap"], x_basic)
-        p_cond = mix.saturation_pressure(case["T_cond"], x_basic)
-        kwargs = {**case["kwargs"], "kalina_split_ratio": 0.30, "kalina_regen_approach_K": 5.0}
-        c = KalinaCycle(ammonia_concentration=x_basic)
-        s = c.calculate_cycle_states(case["T_evap"], case["T_cond"], p_evap, p_cond, kwargs)
-        m = c.calculate_mass_flow(-100000, s)
+        again = cycle.calculate_cycle_states(*args, inputs)
+        assert again['h_10'] == first['h_10']
 
-        # Mass balance at separator
-        f = s["split_ratio"]
-        y_rich = float(np.atleast_1d(s["y_rich"])[0])
-        x_lean = float(np.atleast_1d(s["x_lean"])[0])
-        recovered = f * y_rich + (1 - f) * x_lean
-        assert abs(recovered - x_basic) < 1e-9, (
-            f"separator mass balance broken: {recovered} vs {x_basic}"
-        )
+        ideal = cycle.calculate_cycle_states(*args, {**inputs, 'eff_isen_turb': 1.0})
+        assert ideal['h_10'] < first['h_10'] - 5.0
 
-        # Energy balance on recuperator
-        Q_basic = m["m_basic"] * (s["h_3"] - s["h_2"])
-        Q_lean = m["m_lean"] * (s["h_6"] - s["h_8"])
-        rel_err = abs(float(np.atleast_1d(Q_basic - Q_lean)[0])) / max(abs(float(np.atleast_1d(Q_lean)[0])), 1.0)
-        assert rel_err < 1e-3, (
-            f"recuperator energy balance broken: Q_basic={Q_basic}, Q_lean={Q_lean}, "
-            f"relative mismatch {rel_err:.4f}"
-        )
+        other_split = {**inputs, f'{name}_split_ratio': 0.5}
+        assert cycle.design_pressures(T_EVAP, T_COND, other_split)[0] < first['p_evap'] - 0.05
+
+        cycle.x_basic = 0.90
+        leaner = cycle.calculate_cycle_states(T_EVAP, T_COND, np.nan, np.nan, inputs)
+        assert leaner['x_basic'] == 0.90
+        assert leaner['p_evap'] < first['p_evap'] - 0.2
+        assert leaner['h_1'] != first['h_1']
 
 
 class TestMixtureSaturation:

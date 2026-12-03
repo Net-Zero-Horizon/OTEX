@@ -81,56 +81,76 @@ def safe_hdf_write(df, filepath, key, mode='a', max_retries=30, retry_delay=1.0)
             return False
     return False
 
+def _drop_grid(lo,hi,step):
+    """``lo`` to ``hi`` [0.1 K] in steps of ``step``, ``hi`` always included."""
+    values = list(range(lo,hi+1,step))
+    if values[-1] != hi:
+        values.append(hi)
+    return np.array(values)
+
 def on_design_analysis(T_WW_in,T_CW_in,inputs,cost_level='low_cost'):
-    
-    # inputs = parameters_and_constants(cost_level)
-   
+    """Plant of the lowest LCOE at each site over the seawater temperature drops.
+
+    ``inputs['del_T_for_looping']`` gives the ranges and the step of the
+    warm-water drop and the cold-water rise, in tenths of a kelvin:
+    ``[WW_min, CW_min, WW_max, CW_max, step_WW, step_CW]``. The search
+    sizes every pair of drops on a grid four times as coarse, then moves
+    each site to the cheapest of the eight pairs around it, at twice the
+    given step and then at the given step, until none of them is cheaper.
+    Both drops stay within their ranges. Over the ranges and seawater
+    temperatures of OTEC this lands on the optimum of the full grid of
+    the given step.
+    """
     del_T_WW_min, \
     del_T_CW_min, \
     del_T_WW_max, \
     del_T_CW_max, \
     interval_WW, \
     interval_CW = inputs['del_T_for_looping']
-    
-    if T_WW_in.ndim == 0:
-        lcoe_matrix_nominal = np.empty([int((del_T_WW_max-del_T_WW_min)/interval_WW+1),int((del_T_CW_max-del_T_CW_min)/interval_CW+1)],dtype=np.float64)
-    else: 
-        lcoe_matrix_nominal = np.empty([int((del_T_WW_max-del_T_WW_min)/interval_WW+1),int((del_T_CW_max-del_T_CW_min)/interval_CW+1),np.shape(T_WW_in)[0]],dtype=np.float64)
-    
-    for i in range(del_T_CW_min,(del_T_CW_max+interval_CW),interval_CW):
-        for j in range(del_T_WW_min,del_T_WW_max+interval_WW,interval_WW):  
-            del_T_CW = i/10     # delta between inlet and outlet warm seawater temperature in degree Celsius
-            del_T_WW = j/10     # delta between inlet and outlet cold seawater temperature in degree Celsius          
-   
-   ## Calculate system and unpack results here         
-   
-            otec_plant_nominal = otec_sizing(T_WW_in,
-                                    T_CW_in,
-                                    del_T_WW,
-                                    del_T_CW,
-                                    inputs,
-                                    cost_level)
-            
-            _, CAPEX, OPEX, LCOE_nom = capex_opex_lcoe(
-                otec_plant_nominal, inputs, cost_level)
+    shape = np.shape(T_WW_in)
 
-            otec_plant_nominal['CAPEX'] = CAPEX
-            otec_plant_nominal['OPEX'] = OPEX
-            otec_plant_nominal['LCOE_nom'] = LCOE_nom
-            
-            if T_WW_in.ndim == 0:          
-                lcoe_matrix_nominal[int((i-del_T_CW_min)/interval_CW)][int((j-del_T_WW_min)/interval_WW)] = LCOE_nom
-                lcoe_matrix_nominal = np.nan_to_num(lcoe_matrix_nominal,nan=10000) # replace NaN with unreasonably high value
-                del_T_pair = divmod(lcoe_matrix_nominal.argmin(),lcoe_matrix_nominal.shape[1])
-                del_T_CW = (del_T_pair[0] * interval_CW + 20)/10
-                del_T_WW = (del_T_pair[1] * interval_CW + 20)/10
-            else:
-                lcoe_matrix_nominal[int((i-del_T_CW_min)/interval_CW)][int((j-del_T_WW_min)/interval_WW)][:] = LCOE_nom
-                lcoe_matrix_nominal = np.nan_to_num(lcoe_matrix_nominal,nan=10000) # replace NaN with unreasonably high value
-                del_T_CW = ( np.argmin(np.min(lcoe_matrix_nominal,axis=1),axis=0) * interval_CW + 20)/10
-                del_T_WW = ( np.argmin(np.min(lcoe_matrix_nominal,axis=0),axis=0) * interval_WW + 20)/10
-       
-    
+    def lcoe(WW,CW):
+        # Drops in tenths of a kelvin, scalars or one per site
+        plant = otec_sizing(T_WW_in,T_CW_in,WW/10,CW/10,inputs,cost_level)
+        with np.errstate(divide='ignore',invalid='ignore'):
+            value = np.asarray(capex_opex_lcoe(plant,inputs,cost_level)[3],dtype=float)
+        # NaN (no plant) loses to any plant
+        return np.nan_to_num(value.reshape(shape),nan=10000)
+
+    # Every pair of the coarse grid (cold-water rise along the first axis)
+    CW_coarse = _drop_grid(del_T_CW_min,del_T_CW_max,4*interval_CW)
+    WW_coarse = _drop_grid(del_T_WW_min,del_T_WW_max,4*interval_WW)
+    lcoe_coarse = np.array([[lcoe(j,i) for j in WW_coarse] for i in CW_coarse]).reshape((-1,)+shape)
+    best_CW,best_WW = np.divmod(lcoe_coarse.argmin(axis=0),len(WW_coarse))
+    WW = WW_coarse[best_WW]
+    CW = CW_coarse[best_CW]
+    best = lcoe_coarse.min(axis=0)
+
+    # Local search, at twice the step and then at the step. A pair already
+    # sized is sized again, which costs less than keeping track of them.
+    for factor in (2,1):
+        step_WW,step_CW = factor*interval_WW,factor*interval_CW
+        moves = [(dW,dC) for dW in (-step_WW,0,step_WW)
+                 for dC in (-step_CW,0,step_CW) if (dW,dC) != (0,0)]
+        for _ in range(int(max((del_T_WW_max-del_T_WW_min)/step_WW,
+                               (del_T_CW_max-del_T_CW_min)/step_CW)) + 1):
+            centre_WW,centre_CW = WW,CW
+            for dW,dC in moves:
+                trial_WW = np.clip(centre_WW + dW,del_T_WW_min,del_T_WW_max)
+                trial_CW = np.clip(centre_CW + dC,del_T_CW_min,del_T_CW_max)
+                value = lcoe(trial_WW,trial_CW)
+                better = value < best
+                best = np.where(better,value,best)
+                WW = np.where(better,trial_WW,WW)
+                CW = np.where(better,trial_CW,CW)
+            if np.array_equal(WW,centre_WW) and np.array_equal(CW,centre_CW):
+                break
+
+    del_T_CW = CW/10
+    del_T_WW = WW/10
+    if T_WW_in.ndim == 0:
+        del_T_CW,del_T_WW = float(del_T_CW),float(del_T_WW)
+
     # It would be more elegant to not re-calculate the plants, but I don't know how to make it better.
     
     otec_plant_nominal_lowest_lcoe = otec_sizing(T_WW_in,
