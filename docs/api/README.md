@@ -24,7 +24,7 @@ Configuration management for OTEX analyses.
 
 ```python
 def parameters_and_constants(
-    p_gross: float = -136000,
+    p_gross: float = -100000,
     cost_level: Union[str, CostScheme] = 'low_cost',
     data: str = 'CMEMS',
     fluid_type: str = 'ammonia',
@@ -104,15 +104,46 @@ Available cycles:
 - `RankineClosedCycle` - Closed-loop Rankine with organic fluid
 - `RankineOpenCycle` - Flash evaporation of seawater
 - `RankineHybridCycle` - Combined closed/open cycle
-- `KalinaCycle` - Ammonia-water mixture
-- `UeharaCycle` - Advanced ammonia-water cycle
+- `KalinaCycle` - Ammonia-water mixture (separator, regenerator, absorber)
+- `UeharaCycle` - Kalina loop with vapour extracted between two turbine
+  stages into a feed heater
 
 ```python
-from otex.core import get_thermodynamic_cycle
+from otex.core import get_thermodynamic_cycle, get_working_fluid
 
-cycle = get_thermodynamic_cycle('rankine_closed')
-cycle = get_thermodynamic_cycle('kalina', ammonia_concentration=0.7)
+# Closed cycles need a working fluid
+cycle = get_thermodynamic_cycle('rankine_closed', working_fluid=get_working_fluid('ammonia'))
+cycle = get_thermodynamic_cycle('kalina', ammonia_concentration=0.95)  # the default
 ```
+
+Kalina and Uehara states follow the numbering of Uehara et al. (1998):
+2 condenser outlet, 5 separator, 6 rich vapour, 7 lean liquid, 10
+turbine outlet; Uehara adds 11 (first-stage outlet, at the extraction
+pressure), 13 and 15 (feed heater). A mixture boils and condenses over a
+temperature range, so the plant sizes both heat exchangers along the
+temperature profiles of the two streams (`otex.plant.heat_exchangers`)
+and `cycle.glide_design(...)` finds the warmest separator and the coldest
+condenser outlet that keep the pinch everywhere along them.
+
+Design parameters (keys of the inputs dict). The default split ratio
+and extraction pressure, with 95 % ammonia, come within 1.5 % of the
+lowest LCOE over composition and split ratio at warm water of 22-30 °C
+and cold water of 4.5-6.5 °C:
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `kalina_split_ratio` / `uehara_split_ratio` | 0.70 | Fraction of the basic solution boiled off in the separator |
+| `kalina_regen_approach_K` / `uehara_regen_approach_K` | 5.0 | Temperature difference at the cold end of the regenerator [K] |
+| `uehara_extraction_pressure_fraction` | 0.25 | Extraction pressure, as a fraction of the way from the condenser to the evaporator pressure |
+| `uehara_extraction_ratio` | None | Extracted vapour per kg of basic solution; by default the most the feed heater can condense (saturated liquid out) |
+| `p_evap_design` / `p_cond_design` | None | Fix a pressure [bar] instead; a pinch below the target raises `ValueError` |
+
+`otex.plant.kalina_optimizer.optimize_kalina_design` searches composition,
+split ratio, temperature drops, pinches and (Uehara) extraction pressure
+for the lowest LCOE at the design point of one site. It needs the
+distance to shore (`dist_shore=` in km, or `inputs['dist_shore']`), which
+sets the cable cost; `objective='p_net'` maximises the net power instead,
+whatever the cost.
 
 ### Working Fluids
 
@@ -154,8 +185,14 @@ Size OTEC plant components for given conditions.
 - `T_CW_in`: Cold water inlet temperature(s) in °C
 - `del_T_WW`: Temperature drop in warm water (°C)
 - `del_T_CW`: Temperature rise in cold water (°C)
-- `inputs`: Configuration dictionary
+- `inputs`: Configuration dictionary. `inputs['p_gross']` must be negative
+  (a positive or zero value raises `ValueError`). `inputs['eff_trans']` is
+  applied to the net power here, so set it **before** sizing; it defaults
+  to `1.0` (net power at the plant terminals)
 - `cost_level`: `'low_cost'`, `'high_cost'`, or a `CostScheme` object
+
+Temperatures may be arrays of any shape, lists, or scalars; array outputs
+have the shape of the temperature arrays.
 
 **Returns:**
 - Dictionary with plant parameters:
@@ -174,6 +211,8 @@ from otex.config import parameters_and_constants
 from otex.plant.sizing import otec_sizing
 
 inputs = parameters_and_constants(p_gross=-50000)
+inputs['dist_shore'] = np.array([20.0])  # km, used by capex_opex_lcoe
+inputs['eff_trans'] = 0.977              # set before sizing
 plant = otec_sizing(
     np.array([28.0]),
     np.array([5.0]),
@@ -257,17 +296,26 @@ my_scheme = CostScheme(
 
 # Derived from an existing scheme — modify specific parameters
 optimistic = replace(LOW_COST, turbine_coeff=280, capex_extra_fraction=0.03)
-pessimistic = replace(HIGH_COST, discount_rate=0.12)   # discount_rate via Economics
+pessimistic = replace(HIGH_COST, capex_extra_fraction=0.25)
 ```
+
+A `CostScheme` holds cost coefficients only. The discount rate, lifetime and
+availability belong to `Economics`:
+`OTEXConfig(economics=Economics(cost_level=pessimistic, discount_rate=0.12))`.
 
 **Using a custom scheme anywhere `cost_level` is accepted:**
 
 ```python
+from otex.config import OTEXConfig, Economics, parameters_and_constants
+from otex.economics import capex_opex_lcoe
+
+# `plant` and `inputs` come from the otec_sizing example above, where
+# dist_shore and eff_trans were set before sizing.
 costs, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, cost_level=my_scheme)
 
 config = OTEXConfig(economics=Economics(cost_level=my_scheme))
 
-inputs = parameters_and_constants(cost_level=my_scheme)
+custom_inputs = parameters_and_constants(cost_level=my_scheme)
 ```
 
 ### `get_cost_scheme`
@@ -364,11 +412,14 @@ Calculate CAPEX, OPEX, and LCOE for sized plant.
 
 **Parameters:**
 - `otec_plant_nom`: Plant design from `otec_sizing()`
-- `inputs`: Configuration dictionary (must include `dist_shore`, `crf`)
+- `inputs`: Configuration dictionary (must include `dist_shore`, `crf`).
+  Transmission losses are already inside `otec_plant_nom['p_net_nom']`;
+  changing `inputs['eff_trans']` after sizing has no effect here
 - `cost_level`: `'low_cost'`, `'high_cost'`, or a `CostScheme` object
 
 **Returns:**
-- `CAPEX_OPEX_dict`: Component-wise costs
+- `CAPEX_OPEX_dict`: Component-wise costs (floats for one site given as
+  1-D input, one value per site otherwise)
 - `CAPEX_total`: Total CAPEX ($)
 - `OPEX`: Annual OPEX ($/year)
 - `LCOE_nom`: Levelized cost of energy (ct/kWh)
@@ -378,8 +429,8 @@ Calculate CAPEX, OPEX, and LCOE for sized plant.
 from otex.economics import capex_opex_lcoe, LOW_COST
 from dataclasses import replace
 
-inputs['dist_shore'] = np.array([20.0])
-inputs['eff_trans'] = 0.978
+# `plant` and `inputs` come from the otec_sizing example above, where
+# dist_shore and eff_trans were set before sizing.
 
 # Built-in scheme
 costs, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, 'low_cost')
@@ -433,7 +484,7 @@ class MonteCarloAnalysis:
         T_WW: float,
         T_CW: float,
         config: Optional[UncertaintyConfig] = None,
-        p_gross: float = -136000,
+        p_gross: float = -100000,
         cost_level: str = 'low_cost'
     ): ...
 
@@ -474,7 +525,7 @@ class TornadoAnalysis:
         T_CW: float,
         variation_pct: float = 10.0,
         config: Optional[UncertaintyConfig] = None,
-        p_gross: float = -136000,
+        p_gross: float = -100000,
         cost_level: str = 'low_cost'
     ): ...
 
@@ -497,7 +548,7 @@ class SobolAnalysis:
         n_samples: int = 1024,
         calc_second_order: bool = False,
         config: Optional[UncertaintyConfig] = None,
-        p_gross: float = -136000,
+        p_gross: float = -100000,
         cost_level: str = 'low_cost'
     ): ...
 
@@ -618,11 +669,16 @@ def download_data(
     cost_level: str,
     inputs: Dict,
     studied_region: str,
-    dl_path: str
+    new_path: str
 ) -> List[str]
 ```
 
-Download CMEMS oceanographic data for a region.
+Download CMEMS oceanographic data for a region into `new_path`, one NetCDF
+per depth, year and region part. A file that already exists is reused only
+if it holds CMEMS data and covers the region's download window; otherwise
+`otex.data.cache_validation.CachedFileMismatch` (a `ValueError`) is raised.
+`otex.data.hycom.download_data` has the same signature and behaviour for
+HYCOM.
 
 ### `data_processing`
 
@@ -633,7 +689,7 @@ def data_processing(
     inputs: Dict,
     studied_region: str,
     new_path: str,
-    water_type: str,
+    water: str,
     nan_columns: Optional[np.ndarray] = None
 ) -> Tuple[...]
 ```
@@ -644,7 +700,7 @@ Process downloaded NetCDF files into temperature profiles.
 
 ```python
 def load_temperatures(
-    h5_file: str,
+    file: str,
     inputs: Dict
 ) -> Tuple[...]
 ```

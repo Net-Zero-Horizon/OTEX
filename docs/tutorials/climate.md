@@ -75,10 +75,10 @@ otec_plants, sites = run_regional_analysis(
 Output files include a `_<scenario>_<target_year>` suffix:
 
 ```
-Data_Results/Jamaica/Jamaica_2020-2023_ssp245_2050_100.0_MW_low_cost/
-├── OTEC_sites_Jamaica_2020-2023_ssp245_2050_100.0_MW_low_cost.csv
-├── OTEC_sites_yearly_Jamaica_2020-2023_ssp245_2050_100.0_MW_low_cost.csv
-└── net_power_profiles_per_day_Jamaica_2020-2023_ssp245_2050_100.0_MW_low_cost.csv
+Data_Results/Jamaica/Jamaica_rankine_closed_ammonia_offshore_2020-2023_ssp245_2050_100.0_MW_low_cost/
+├── OTEC_sites_Jamaica_rankine_closed_ammonia_offshore_2020-2023_ssp245_2050_100.0_MW_low_cost.csv
+├── OTEC_sites_yearly_Jamaica_rankine_closed_ammonia_offshore_2020-2023_ssp245_2050_100.0_MW_low_cost.csv
+└── net_power_profiles_per_day_Jamaica_rankine_closed_ammonia_offshore_2020-2023_ssp245_2050_100.0_MW_low_cost.csv
 ```
 
 The schema is identical to the baseline run — same `LCOE`, `AEP`,
@@ -92,10 +92,12 @@ The simplest workflow is two runs (baseline and future) side by side:
 ```python
 import pandas as pd
 
-base = pd.read_csv("Data_Results/Jamaica/Jamaica_2020-2023_100.0_MW_low_cost/"
-                    "OTEC_sites_Jamaica_2020-2023_100.0_MW_low_cost.csv", sep=';')
-fut  = pd.read_csv("Data_Results/Jamaica/Jamaica_2020-2023_ssp245_2050_100.0_MW_low_cost/"
-                    "OTEC_sites_Jamaica_2020-2023_ssp245_2050_100.0_MW_low_cost.csv", sep=';')
+# Baseline: the same run without climate_scenario / climate_year
+base_run = "Jamaica_rankine_closed_ammonia_offshore_2020-2023_100.0_MW_low_cost"
+fut_run  = "Jamaica_rankine_closed_ammonia_offshore_2020-2023_ssp245_2050_100.0_MW_low_cost"
+
+base = pd.read_csv(f"Data_Results/Jamaica/{base_run}/OTEC_sites_{base_run}.csv", sep=';')
+fut  = pd.read_csv(f"Data_Results/Jamaica/{fut_run}/OTEC_sites_{fut_run}.csv", sep=';')
 
 merged = base.merge(fut[['longitude', 'latitude', 'LCOE', 'AEP']],
                     on=['longitude', 'latitude'], suffixes=('_base', '_2050'))

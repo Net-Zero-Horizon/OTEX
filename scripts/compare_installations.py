@@ -1193,14 +1193,14 @@ def main(region_subset=None, node_id=None):
         {
             'cycle': 'Kalina',
             'fluid': 'NH3-H2O',
-            'cycle_config': {'type': 'kalina', 'ammonia_concentration': 0.7},
+            'cycle_config': {'type': 'kalina', 'ammonia_concentration': 0.95},
             'fluid_config': None  # Kalina cycle creates its own NH3-H2O mixture
         },
-        # Uehara Cycle (Two-stage Rankine) - uses NH3-H2O mixture
+        # Uehara Cycle (extraction between two turbine stages + feed heater) - NH3-H2O mixture
         {
             'cycle': 'Uehara',
             'fluid': 'NH3-H2O',
-            'cycle_config': {'type': 'uehara', 'ammonia_concentration': 0.7},
+            'cycle_config': {'type': 'uehara', 'ammonia_concentration': 0.95},
             'fluid_config': None  # Uehara cycle creates its own NH3-H2O mixture
         },
     ]

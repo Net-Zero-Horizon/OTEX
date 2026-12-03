@@ -10,8 +10,10 @@ Constraint catalogue (MVP — 8 hard physical/technical limits):
 
 * ``g_dT_total``      – ``dT_WW + dT_CW`` mustn't exceed the available
                         ocean ΔT minus pinch and pipe ΔT margins.
-* ``g_pinch_evap``    – evaporator pinch point (T_evap below T_WW_out
-                        by at least T_pinch_evap).
+* ``g_pinch_evap``    – evaporator pinch point (the working fluid at
+                        least T_pinch_WW below the warm seawater
+                        everywhere; for a pure fluid, T_evap below T_WW_out
+                        by that much).
 * ``g_pinch_cond``    – condenser pinch point.
 * ``g_pipe_d_WW``     – warm-pipe inner diameter ≤ ``max_d``.
 * ``g_pipe_d_CW``     – cold-pipe inner diameter ≤ ``max_d``.
@@ -87,13 +89,21 @@ def evaluate_constraints(
     pinch_margin = inputs.get('T_pinch_WW', 1.0) + inputs.get('T_pinch_CW', 1.0)
     g_dT_total = (x.dT_WW + x.dT_CW + pinch_margin) - available_dT
 
-    # --- g_pinch_evap: T_evap ≤ T_WW_in - dT_WW - T_pinch_evap. -----
-    T_WW_out = site.T_WW_in - x.dT_WW
-    g_pinch_evap = (result.T_evap + inputs.get('T_pinch_WW', 1.0)) - T_WW_out
-
-    # --- g_pinch_cond: T_cond ≥ T_CW_in + dT_CW + T_pinch_cond. -----
-    T_CW_out = site.T_CW_in + x.dT_CW
-    g_pinch_cond = (T_CW_out + inputs.get('T_pinch_CW', 1.0)) - result.T_cond
+    # --- g_pinch_evap / g_pinch_cond: the smallest temperature
+    # difference in each exchanger is at least the design pinch. A pure
+    # fluid boils at T_evap, so its pinch is at the warm-water outlet
+    # (T_WW_in - dT_WW - T_evap); a mixture boils over a range and the
+    # plant reports the pinch along its profile. Its separator may then
+    # be warmer than the warm-water outlet, which the outlet formula
+    # would count as a violation of several kelvin.
+    pinch_evap = result.pinch_evap
+    if not np.isfinite(pinch_evap):
+        pinch_evap = (site.T_WW_in - x.dT_WW) - result.T_evap
+    pinch_cond = result.pinch_cond
+    if not np.isfinite(pinch_cond):
+        pinch_cond = result.T_cond - (site.T_CW_in + x.dT_CW)
+    g_pinch_evap = inputs.get('T_pinch_WW', 1.0) - pinch_evap
+    g_pinch_cond = inputs.get('T_pinch_CW', 1.0) - pinch_cond
 
     # --- g_pipe_d_*: per-pipe inner diameter ≤ max_d.  --------------
     max_d = inputs.get('max_d', 8.0)

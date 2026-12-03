@@ -191,6 +191,54 @@ class TestTransmissionThreshold:
 
         assert inputs['threshold_AC_DC'] == 50.0
 
+    def test_transmission_efficiency_default_threshold(self):
+        """AC formula up to 50 km, DC beyond, for any array shape."""
+        pytest.importorskip('netCDF4')
+        from otex.data.cmems import transmission_efficiency
+
+        dist = np.array([[0.0, 20.0, 50.0, 60.0, 200.0]])
+        eff = transmission_efficiency(dist, 50.0)
+
+        assert eff.shape == dist.shape
+        np.testing.assert_allclose(
+            eff[0, :3], 0.979 - 1e-6 * dist[0, :3]**2 - 9e-5 * dist[0, :3])
+        np.testing.assert_allclose(eff[0, 3:], 0.964 - 8e-5 * dist[0, 3:])
+
+    def test_transmission_efficiency_custom_threshold(self):
+        """A threshold other than 50 km moves the AC/DC switch.
+
+        Regression: sites were selected with ``threshold_AC_DC`` but their
+        values with a hardcoded 50 km, so any other threshold raised a
+        shape mismatch in ``data_processing``.
+        """
+        pytest.importorskip('netCDF4')
+        from otex.data.cmems import transmission_efficiency
+
+        dist = np.array([[40.0, 60.0, 90.0]])
+        eff = transmission_efficiency(dist, 80.0)
+
+        np.testing.assert_allclose(
+            eff[0, :2], 0.979 - 1e-6 * dist[0, :2]**2 - 9e-5 * dist[0, :2])
+        np.testing.assert_allclose(eff[0, 2], 0.964 - 8e-5 * 90.0)
+
+    def test_cable_cost_follows_threshold(self):
+        """Cable CAPEX switches from AC to DC at ``threshold_AC_DC``."""
+        from otex.plant.sizing import otec_sizing
+        from otex.economics.costs import capex_opex_lcoe
+
+        def cable_per_kw(threshold):
+            inputs = parameters_and_constants(p_gross=-50000)
+            inputs['threshold_AC_DC'] = threshold
+            inputs['dist_shore'] = np.array([60.0])
+            inputs['eff_trans'] = 0.96
+            plant = otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0,
+                                inputs, 'low_cost')
+            costs = capex_opex_lcoe(plant, inputs, 'low_cost')[0]
+            return costs['cable_CAPEX'] / 50000
+
+        assert cable_per_kw(50.0) == pytest.approx((2.2 * 60 + 387.8) * 1.10411)
+        assert cable_per_kw(80.0) == pytest.approx((8.5 * 60 + 56.8) * 1.10411)
+
 
 class TestLCOECalculation:
     """Conceptual tests for LCOE calculation logic."""
@@ -222,6 +270,72 @@ class TestLCOECalculation:
         econ_high_dr = Economics(lifetime_years=30, discount_rate=0.15)
 
         assert econ_high_dr.crf > econ_low_dr.crf
+
+
+class TestQuickstartWorkflow:
+    """The configure -> size -> cost path shown in the quickstart docs."""
+
+    @staticmethod
+    def _run(dist_shore, eff_trans):
+        from otex.plant.sizing import otec_sizing
+        from otex.economics.costs import capex_opex_lcoe
+        inputs = parameters_and_constants(p_gross=-50000, cost_level='low_cost')
+        inputs['dist_shore'] = dist_shore
+        inputs['eff_trans'] = eff_trans
+        plant = otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0,
+                            inputs, 'low_cost')
+        return capex_opex_lcoe(plant, inputs, 'low_cost')
+
+    def test_single_site_costs_are_finite_scalars(self):
+        """Every component formats with ``:,.1f`` and LCOE is finite.
+
+        Regression: ``pump_CAPEX`` / ``pipes_CAPEX`` came back as 1-element
+        arrays while the other components were floats.
+        """
+        costs, capex, opex, lcoe = self._run(np.array([20.0]), 0.977)
+
+        components = {k: v for k, v in costs.items() if k != 'installation_type'}
+        assert [k for k, v in components.items() if np.ndim(v) != 0] == []
+        for value in components.values():
+            f"{value:,.1f}"
+        assert np.isfinite(lcoe[0]) and lcoe[0] > 0
+
+        parts = sum(v for k, v in components.items() if k.endswith('_CAPEX'))
+        assert parts == pytest.approx(capex[0])
+
+    def test_multi_site_1d_costs_cover_every_site(self):
+        """1-D inputs with several sites return one value per site.
+
+        Regression: the dict took ``[0]`` of every component, so a 1-D
+        three-site call reported the first site's costs only.
+        """
+        from otex.plant.sizing import otec_sizing
+        from otex.economics.costs import capex_opex_lcoe
+        inputs = parameters_and_constants(p_gross=-50000, cost_level='low_cost')
+        inputs['dist_shore'] = np.array([20.0, 40.0, 60.0])
+        inputs['eff_trans'] = np.array([0.977, 0.974, 0.959])
+        plant = otec_sizing(np.array([28.0, 27.0, 29.0]),
+                            np.array([5.0, 5.0, 4.5]), 3.0, 3.0,
+                            inputs, 'low_cost')
+        costs, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, 'low_cost')
+
+        components = {k: v for k, v in costs.items() if k != 'installation_type'}
+        assert {np.shape(v) for v in components.values()} == {(3,)}
+        np.testing.assert_allclose(costs['LCOE'], lcoe)
+        np.testing.assert_allclose(costs['OPEX'], opex)
+        parts = sum(v for k, v in components.items() if k.endswith('_CAPEX'))
+        np.testing.assert_allclose(parts, capex)
+        # Cable cost follows distance, so the three sites must differ.
+        assert len(set(np.round(costs['cable_CAPEX']))) == 3
+
+    def test_regional_shapes_keep_per_site_vectors(self):
+        """2-D ``dist_shore`` (1, n_sites) still yields (n_sites,) entries."""
+        costs, capex, _, _ = self._run(np.array([[20.0]]), np.array([[0.977]]))
+
+        assert np.shape(capex) == (1, 1)
+        assert np.shape(costs['pump_CAPEX']) == (1,)
+        assert np.shape(costs['pipes_CAPEX']) == (1,)
+        assert np.shape(costs['turbine_CAPEX']) == (1,)
 
 
 class TestTimeSeriesAggregation:

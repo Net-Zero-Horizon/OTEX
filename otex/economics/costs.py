@@ -206,9 +206,12 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
 
         capex_cable = np.empty(np.shape(dist_shore),dtype=np.float64)
         # AC cables for distances below or equal to 50 km, source: Bosch et al. (2019), costs converted from US$(2016) to US$(2021) with conversion factor 1.10411)
-        capex_cable[dist_shore <= 50] = (8.5*dist_shore[dist_shore <= 50]+56.8)*1.10411 * cable_factor
+        # The AC/DC switch follows ``threshold_AC_DC`` (default 50 km), the
+        # same one used for the transmission efficiency; it was hardcoded here.
+        use_ac = dist_shore <= inputs.get('threshold_AC_DC', 50.0)
+        capex_cable[use_ac] = (8.5*dist_shore[use_ac]+56.8)*1.10411 * cable_factor
         # DC cables for distances beyond 50 km, source: Bosch et al. (2019), costs converted from US$(2016) to US$(2021) with conversion factor 1.10411)
-        capex_cable[dist_shore > 50] = (2.2*dist_shore[dist_shore > 50]+387.8)*1.10411 * cable_factor
+        capex_cable[~use_ac] = (2.2*dist_shore[~use_ac]+387.8)*1.10411 * cable_factor
 
         CAPEX_turbine = capex_turbine*-p_gross
         CAPEX_evap = capex_HX*A_evap
@@ -242,22 +245,43 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
 
     LCOE_nom = (CAPEX_total*inputs['crf']+OPEX)*100/(-p_net*inputs['availability_factor']*8760) # LCOE in ct/kWh 
     
+    # Per-site entries of the returned dict.
+    #
+    # Regional and optimiser runs pass 2-D ``dist_shore`` / ``eff_trans`` of
+    # shape (1, n_sites), so every term they touch is (1, n_sites) and loses
+    # its leading axis here, while CAPEX_pump and CAPEX_pipes follow the 1-D
+    # sizing arrays and are already (n_sites,).
+    #
+    # Standalone calls with 1-D inputs have no leading axis. One site gives
+    # plain floats (so ``f"{costs['pump_CAPEX']:,.1f}"`` works); several
+    # sites give (n_sites,) vectors. Blindly taking ``[0]`` there used to
+    # return the first site only for most components.
+    lead_ndim = np.ndim(CAPEX_total)
+    multi_site_1d = lead_ndim == 1 and np.size(CAPEX_total) > 1
+
+    def _per_site(component):
+        if multi_site_1d:
+            return np.array(np.broadcast_to(component, np.shape(CAPEX_total)))
+        if np.ndim(component) == lead_ndim:
+            return component[0]
+        return component
+
     CAPEX_OPEX_dict = {
-    'turbine_CAPEX': CAPEX_turbine[0],
-    'evap_CAPEX': CAPEX_evap[0],
-    'cond_CAPEX': CAPEX_cond[0],
-    'pump_CAPEX': CAPEX_pump,
-    'pipes_CAPEX': CAPEX_pipes,
+    'turbine_CAPEX': _per_site(CAPEX_turbine),
+    'evap_CAPEX': _per_site(CAPEX_evap),
+    'cond_CAPEX': _per_site(CAPEX_cond),
+    'pump_CAPEX': _per_site(CAPEX_pump),
+    'pipes_CAPEX': _per_site(CAPEX_pipes),
     # 'structure_CAPEX': CAPEX_structure[0],
-    'mooring_CAPEX': CAPEX_mooring[0],
-    'platform_CAPEX': CAPEX_platform[0],
-    'deploy_CAPEX': CAPEX_deploy[0],
-    'man_CAPEX': CAPEX_man[0],
-    'cable_CAPEX': CAPEX_cable[0],
-    'intake_outfall_CAPEX': CAPEX_intake_outfall[0],  # New: for onshore installations
-    'extra_CAPEX': CAPEX_extra[0],
-    'OPEX': OPEX[0],
-    'LCOE':LCOE_nom[0],
+    'mooring_CAPEX': _per_site(CAPEX_mooring),
+    'platform_CAPEX': _per_site(CAPEX_platform),
+    'deploy_CAPEX': _per_site(CAPEX_deploy),
+    'man_CAPEX': _per_site(CAPEX_man),
+    'cable_CAPEX': _per_site(CAPEX_cable),
+    'intake_outfall_CAPEX': _per_site(CAPEX_intake_outfall),  # New: for onshore installations
+    'extra_CAPEX': _per_site(CAPEX_extra),
+    'OPEX': _per_site(OPEX),
+    'LCOE': _per_site(LCOE_nom),
     'installation_type': installation_type  # Record which type was used
 }
     # np.where(LCOE_nom < 0)

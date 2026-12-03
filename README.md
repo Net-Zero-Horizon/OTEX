@@ -67,8 +67,8 @@ OTEX enables researchers and engineers to:
 | Rankine Closed | Ammonia/organic fluid closed loop | Stable |
 | Rankine Open | Flash evaporation of seawater | Stable |
 | Rankine Hybrid | Combined closed/open cycle | Stable |
-| Kalina | Ammonia-water mixture | Stable |
-| Uehara | Advanced ammonia-water cycle | Stable |
+| Kalina | Ammonia-water mixture boiling and condensing over a temperature glide | Stable |
+| Uehara | Kalina loop with turbine extraction and a feed heater | Stable |
 
 ### Working Fluids
 - **Ammonia** (NH₃) - Default, polynomial or CoolProp
@@ -149,6 +149,10 @@ otec_plants, sites = run_regional_analysis(
    ```bash
    copernicusmarine login
    ```
+
+Use one data source per output directory: downloads are named by depth,
+year and region only, so pass a separate `output_dir` (`--output-dir`) when
+you run the same region with both HYCOM and CMEMS.
 
 See [Installation Guide](docs/installation.md) for detailed instructions.
 
@@ -291,7 +295,7 @@ OTEX/
 | `cycle_type` | `rankine_closed`, `rankine_open`, `rankine_hybrid`, `kalina`, `uehara` | `rankine_closed` |
 | `fluid_type` | `ammonia`, `r134a`, `r245fa`, `propane`, `isobutane` | `ammonia` |
 | `cost_level` | `'low_cost'`, `'high_cost'`, or a `CostScheme` object | `'low_cost'` |
-| `p_gross` | Any negative value (kW) | `-136000` |
+| `p_gross` | Any negative value (kW) | `-100000` |
 | `data_source` | `'CMEMS'`, `'HYCOM'` | `'CMEMS'` |
 | `year` | 1993–present (CMEMS), 1994–2015 / 2019–2024 (HYCOM) | `2020` |
 
@@ -300,14 +304,21 @@ OTEX/
 Beyond the two built-in scenarios you can define your own cost parameters with `CostScheme` and Python's standard `dataclasses.replace()`:
 
 ```python
-from otex.economics import CostScheme, LOW_COST
+import numpy as np
 from dataclasses import replace
+from otex.config import parameters_and_constants
+from otex.economics import CostScheme, LOW_COST, capex_opex_lcoe
+from otex.plant.sizing import otec_sizing
 
 # Modify specific parameters of an existing scheme
 my_scheme = replace(LOW_COST, turbine_coeff=400, opex_fraction=0.04)
 
 # Use it everywhere cost_level is accepted
 inputs = parameters_and_constants(p_gross=-100000, cost_level=my_scheme)
+inputs['dist_shore'] = np.array([20.0])   # km
+inputs['eff_trans'] = 0.9768              # transmission efficiency at 20 km
+
+plant = otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0, inputs, my_scheme)
 costs, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, my_scheme)
 ```
 

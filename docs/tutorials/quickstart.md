@@ -73,6 +73,14 @@ T_CW = np.array([5.0])   # Cold water: 5°C
 del_T_WW = 3.0  # °C drop in warm water
 del_T_CW = 3.0  # °C rise in cold water
 
+# Distance to shore and transmission efficiency. Set these BEFORE sizing:
+# otec_sizing() applies eff_trans to the net power, so changing it
+# afterwards has no effect on an already-sized plant. Left unset,
+# eff_trans is 1.0 and p_net_nom is the power at the plant terminals.
+dist = 20.0  # km offshore
+inputs['dist_shore'] = np.array([dist])
+inputs['eff_trans'] = 0.979 - 1e-6 * dist**2 - 9e-5 * dist
+
 # Size the plant
 plant = otec_sizing(T_WW, T_CW, del_T_WW, del_T_CW, inputs, 'low_cost')
 
@@ -87,12 +95,12 @@ print(f"Cold water flow: {plant['m_CW_nom'][0]:,.0f} kg/s")
 
 Output:
 ```
-Net power: 29.4 MW
-Net efficiency: 2.45%
-Evaporator area: 98,543 m²
-Condenser area: 134,231 m²
-Warm water flow: 89,234 kg/s
-Cold water flow: 71,456 kg/s
+Net power: 29.3 MW
+Net efficiency: 2.38%
+Evaporator area: 126,289 m²
+Condenser area: 155,869 m²
+Warm water flow: 102,486 kg/s
+Cold water flow: 98,382 kg/s
 ```
 
 ## 4. Cost Analysis
@@ -102,14 +110,7 @@ Calculate CAPEX, OPEX, and LCOE:
 ```python
 from otex.economics.costs import capex_opex_lcoe
 
-# Add distance to shore for cable costs
-inputs['dist_shore'] = np.array([20.0])  # 20 km offshore
-
-# Calculate transmission efficiency
-dist = 20.0
-inputs['eff_trans'] = 0.979 - 1e-6 * dist**2 - 9e-5 * dist
-
-# Get costs
+# Get costs (uses inputs['dist_shore'] set in step 3 for the cable cost)
 costs_dict, capex_total, opex, lcoe = capex_opex_lcoe(plant, inputs, 'low_cost')
 
 print(f"Total CAPEX: ${capex_total[0]/1e6:,.1f} M")
@@ -156,6 +157,8 @@ from otex.config import parameters_and_constants
 from otex.economics import capex_opex_lcoe
 
 inputs = parameters_and_constants(p_gross=-50000, cost_level=my_scheme)
+inputs['dist_shore'] = np.array([dist])   # a new inputs dict needs the site data again
+inputs['eff_trans'] = 0.979 - 1e-6 * dist**2 - 9e-5 * dist
 costs_dict, capex_total, opex, lcoe = capex_opex_lcoe(plant, inputs, my_scheme)
 print(f"Custom LCOE: {lcoe[0]:.2f} ct/kWh")
 ```
@@ -195,10 +198,10 @@ mc = MonteCarloAnalysis(
     p_gross=-50000,
     cost_level='low_cost'
 )
-results = mc.run(show_progress=True)
+mc_results = mc.run(show_progress=True)
 
 # Get statistics
-stats = results.compute_statistics()
+stats = mc_results.compute_statistics()
 lcoe = stats['lcoe']
 
 print(f"\nLCOE Results (100 samples)")
@@ -225,25 +228,25 @@ tornado = TornadoAnalysis(
     cost_level='low_cost'
 )
 
-results = tornado.run(output='lcoe', show_progress=True)
+tornado_results = tornado.run(output='lcoe', show_progress=True)
 
 print(f"\nParameter Sensitivity (LCOE)")
-print(f"Baseline: {results.baseline:.2f} ct/kWh")
+print(f"Baseline: {tornado_results.baseline:.2f} ct/kWh")
 print(f"{'='*50}")
-for name, swing in results.get_ranking()[:5]:
+for name, swing in tornado_results.get_ranking()[:5]:
     print(f"{name:40s} {swing:+.2f} ct/kWh")
 ```
 
 Output:
 ```
 Parameter Sensitivity (LCOE)
-Baseline: 24.19 ct/kWh
+Baseline: 29.94 ct/kWh
 ==================================================
-discount_rate                            +15.51 ct/kWh
-capex_structure_factor                   +5.42 ct/kWh
-turbine_isentropic_efficiency            -4.87 ct/kWh
-capex_HX_factor                          +2.41 ct/kWh
-opex_factor                              +2.13 ct/kWh
+discount_rate                            +19.19 ct/kWh
+capex_structure_factor                   +7.77 ct/kWh
+turbine_isentropic_efficiency            -6.61 ct/kWh
+capex_HX_factor                          +2.93 ct/kWh
+opex_factor                              +2.64 ct/kWh
 ```
 
 ## 8. Visualization
@@ -256,7 +259,7 @@ from otex.analysis import plot_histogram, plot_tornado
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
 
 # Plot LCOE distribution
-plot_histogram(results, output='lcoe', ax=ax1)
+plot_histogram(mc_results, output='lcoe', ax=ax1)
 
 # Plot tornado diagram
 plot_tornado(tornado_results, ax=ax2, top_n=8)

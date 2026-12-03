@@ -11,7 +11,32 @@ Main modules:
 - otex.config: Centralized configuration management
 """
 
-__version__ = "0.3.1"
+def _read_version():
+    """Version of the running OTEX, taken from the single place it is set.
+
+    ``pyproject.toml`` is the only file a release bumps. A hardcoded string
+    here went stale at 0.3.1 and was reported by ``otex.__version__`` (and
+    stamped into exported results) through 0.5.3.
+    """
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version("otex")
+    except PackageNotFoundError:
+        pass
+    # Source tree that was never installed: read the adjacent pyproject.toml.
+    import re
+    from pathlib import Path
+    try:
+        text = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return "0+unknown"
+    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+    if match and re.search(r'^name\s*=\s*"otex"', text, re.MULTILINE):
+        return match.group(1)
+    return "0+unknown"
+
+
+__version__ = _read_version()
 __author__ = "OTEX Development Team"
 
 from .config import OTEXConfig, get_default_config

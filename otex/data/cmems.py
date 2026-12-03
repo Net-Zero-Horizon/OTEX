@@ -94,6 +94,22 @@ def unlock_file(file_handle):
 
 
 
+def transmission_efficiency(dist_shore, threshold_AC_DC=50.0):
+    """Transmission efficiency from plant to grid for a distance to shore in km.
+
+    AC cables up to ``threshold_AC_DC`` km, DC beyond it; source: Fragoso
+    Rodrigues (2016). The selection used ``threshold_AC_DC`` while the
+    values were picked with a hardcoded 50 km, so any other threshold
+    raised a shape mismatch.
+    """
+    dist_shore = np.asarray(dist_shore, dtype=np.float64)
+    use_ac = dist_shore <= threshold_AC_DC
+    eff_trans = np.empty(np.shape(dist_shore),dtype=np.float64)
+    eff_trans[use_ac] = 0.979-1*10**-6*dist_shore[use_ac]**2-9*10**-5*dist_shore[use_ac]
+    eff_trans[~use_ac] = 0.964-8*10**-5*dist_shore[~use_ac]
+    return eff_trans
+
+
 def download_data(cost_level,inputs,studied_region,new_path):
     global copernicusmarine
     if copernicusmarine is None:
@@ -194,6 +210,12 @@ def download_data(cost_level,inputs,studied_region,new_path):
                     file_is_valid = False
 
                 if file_is_valid:
+                    # Reusing a file on its name alone silently analysed HYCOM
+                    # files, or files with another download window. Kept out
+                    # of the try above so a mismatch is reported, not treated
+                    # as a corrupted file and deleted.
+                    from otex.data.cache_validation import validate_cached_file
+                    validate_cached_file(filepath, 'CMEMS', north, south, west, east)
                     print('File already exists and is valid. No download necessary.', flush=True)
                     continue
                 else:
@@ -433,11 +455,7 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
     
     ## After obtaining the relevant CMEMS points, we calculate power transmission losses from OTEC plant offshore to the public grid onshore in kilometres.
     
-    eff_trans = np.empty(np.shape(dist_shore),dtype=np.float64)
-    # AC cables for distances below or equal to 50 km, source: Fragoso Rodrigues (2016) 
-    eff_trans[dist_shore <= inputs['threshold_AC_DC']] = 0.979-1*10**-6*dist_shore[dist_shore <= 50]**2-9*10**-5*dist_shore[dist_shore <= 50]  
-    # DC cables for distances beyond 50 km, source: Fragoso Rodrigues (2016) 
-    eff_trans[dist_shore > inputs['threshold_AC_DC']] = 0.964-8*10**-5*dist_shore[dist_shore > 50]  
+    eff_trans = transmission_efficiency(dist_shore, inputs['threshold_AC_DC'])
 
     ## Some data might either be missing (no timestamp) or faulty (e.g. T = -30000)
     ## First, we remove the faulty values; the DataFrame was assembled above

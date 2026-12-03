@@ -65,10 +65,13 @@ class Bounds:
 # Sensible default bounds. The cost-coefficient correlations in
 # economics/costs.py are calibrated around 100 MW, so we cap the
 # upper bound at 500 MW (mild extrapolation) and the lower bound at
-# 1 MW (below this, OTEC component costs lose meaning).
+# 1 MW (below this, OTEC component costs lose meaning). The upper
+# bounds of the temperature drops are those of
+# ``otex.config.TemperatureDeltas``, which bracket the LCOE optimum
+# at OTEC conditions (up to about 5.5 K warm and 8.5 K cold).
 DEFAULT_BOUNDS = Bounds(
     p_gross=(-500_000.0, -1_000.0),
-    dT_WW=(1.0, 6.0),
-    dT_CW=(1.0, 6.0),
+    dT_WW=(1.0, 8.0),
+    dT_CW=(1.0, 10.0),
     depth_CW=(600.0, 3_000.0),
 )

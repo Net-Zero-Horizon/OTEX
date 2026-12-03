@@ -227,14 +227,20 @@ Downloaded data is cached locally in the `Data_Results/` directory. Both CMEMS a
 ```
 Data_Results/
 ├── Jamaica/
-│   ├── Jamaica_2020_50.0_MW_low_cost/
-│   │   ├── T_22.0m_2020_Jamaica.h5      # Warm water temperatures
-│   │   ├── T_1062.0m_2020_Jamaica.h5    # Cold water temperatures
+│   ├── Jamaica_rankine_closed_ammonia_offshore_2020_50.0_MW_low_cost/
+│   │   ├── T_21m_2020_Jamaica.h5        # Warm water temperatures
+│   │   ├── T_1062m_2020_Jamaica.h5      # Cold water temperatures
 │   │   └── OTEC_sites_Jamaica_*.csv     # Results
 │   └── T_*m_2020_Jamaica_*.nc           # Raw NetCDF downloads
 ├── Philippines/
 └── ...
 ```
+
+The raw NetCDF files are named after depth, year and region only, so CMEMS
+and HYCOM runs of the same region must not share a directory: pass a
+different `output_dir` (`--output-dir` on the command line) for each source.
+A run that finds files from the other source, or files covering a different
+area than the region needs, stops with an error naming the file.
 
 ## Verifying Installation
 

@@ -44,7 +44,7 @@ Popular regions include:
 After installing OTEX via pip, the `otex-regional` command is available:
 
 ```bash
-# Analyze Jamaica with default settings (136 MW, low_cost, 2020, CMEMS)
+# Analyze Jamaica with default settings (100 MW, low_cost, 2020, CMEMS)
 otex-regional Jamaica
 
 # Using HYCOM data (no credentials needed)
@@ -91,9 +91,12 @@ print(regions[regions['region'].str.contains('Jam', case=False)])
 
 Output:
 ```
-         region   north    east  south    west    demand
-Jamaica  19.358 -74.009 14.083 -80.833  3.092992
+      region iso_a3      north      south       east       west
+136  Jamaica    JAM  18.522217  17.714941 -76.210791 -78.339502
 ```
+
+These are the bounds of the country itself. The download window and the
+site grid extend 2° further offshore on every side.
 
 ### Step 2: Check Available Sites
 
@@ -102,13 +105,22 @@ View potential OTEC sites in your region:
 ```python
 from otex.data import load_sites
 
-sites = load_sites()
-jamaica_sites = sites[sites['region'] == 'Jamaica']
+# A region is required: sites are built on demand for that region
+jamaica_sites = load_sites('Jamaica')
 
 print(f"Total sites in Jamaica: {len(jamaica_sites)}")
 print(f"Water depth range: {jamaica_sites['water_depth'].min():.0f} to {jamaica_sites['water_depth'].max():.0f} m")
-print(f"Distance to shore: {jamaica_sites.iloc[:, 4].min():.1f} to {jamaica_sites.iloc[:, 4].max():.1f} km")
+print(f"Distance to shore: {jamaica_sites['dist_shore'].min():.1f} to {jamaica_sites['dist_shore'].max():.1f} km")
 ```
+
+Output:
+```
+Total sites in Jamaica: 2103
+Water depth range: -2999 to -654 m
+Distance to shore: 0.8 to 331.5 km
+```
+
+Water depth is negative below sea level.
 
 ### Step 3: Run the Analysis
 
@@ -123,12 +135,29 @@ otec_plants, sites_df = run_regional_analysis(
 )
 ```
 
+This uses CMEMS, the default source. If you ran the HYCOM example above,
+add `data_source='HYCOM'` here too: one output directory holds the
+downloads of one source only (see
+[Choosing a Data Source](#choosing-a-data-source)).
+
 This will:
 1. Download temperature data from CMEMS or HYCOM (~5-15 minutes first time)
 2. Process and cache data locally
 3. Run OTEC sizing for all valid sites
 4. Calculate LCOE for each site
 5. Save results to `Data_Results/Jamaica/`
+
+Each run writes to its own folder inside the region directory, named after
+the run settings:
+
+```
+Data_Results/<Region>/<Region>_<cycle>_<fluid>_<installation>_<years>_<MW>_MW_<cost_level>/
+```
+
+so the run above produces
+`Data_Results/Jamaica/Jamaica_rankine_closed_ammonia_offshore_2020_50.0_MW_low_cost/`.
+A multi-year run uses `<start>-<end>` for `<years>`, and a climate-scenario
+run adds `_<scenario>_<year>` after it.
 
 ### Step 4: Examine Results
 
@@ -137,8 +166,9 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 # Load results
+run = 'Jamaica_rankine_closed_ammonia_offshore_2020_50.0_MW_low_cost'
 results = pd.read_csv(
-    'Data_Results/Jamaica/Jamaica_2020_50.0_MW_low_cost/OTEC_sites_Jamaica_2020_50.0_MW_low_cost.csv',
+    f'Data_Results/Jamaica/{run}/OTEC_sites_{run}.csv',
     sep=';',
     index_col='id'
 )
@@ -231,8 +261,9 @@ variability or for fitting trend lines.
 Daily average net power output over the year:
 
 ```python
+run = 'Jamaica_rankine_closed_ammonia_offshore_2020_50.0_MW_low_cost'
 profiles = pd.read_csv(
-    'Data_Results/Jamaica/.../net_power_profiles_per_day_Jamaica_2020_50.0_MW_low_cost.csv',
+    f'Data_Results/Jamaica/{run}/net_power_profiles_per_day_{run}.csv',
     sep=';',
     index_col=0,
     parse_dates=True
@@ -259,18 +290,26 @@ OTEX supports two oceanographic data sources. Choose based on your needs:
 
 **Recommendation:** Use HYCOM for quick analyses and getting started. Use CMEMS for years outside HYCOM coverage or when continuous multi-year time series are needed.
 
+Downloaded files are named after depth, year and region only, so the two
+sources must not share an output directory. Give each its own `output_dir`:
+
 ```python
 # Compare results from both sources
 otec_hycom, sites_hycom = run_regional_analysis(
     studied_region='Jamaica', year_start=2020, year_end=2020,
-    data_source='HYCOM'
+    data_source='HYCOM', output_dir='Data_Results_HYCOM'
 )
 
 otec_cmems, sites_cmems = run_regional_analysis(
     studied_region='Jamaica', year_start=2020, year_end=2020,
-    data_source='CMEMS'
+    data_source='CMEMS', output_dir='Data_Results_CMEMS'
 )
 ```
+
+If a run finds files from the other source in its directory, or files that
+cover a different area than the region needs (for example, downloaded by an
+older OTEX version), it stops with a `CachedFileMismatch` error that names
+the file, instead of analysing the wrong data.
 
 ## Advanced Options
 
@@ -300,9 +339,26 @@ for cycle in cycles:
     run_regional_analysis(
         studied_region='Jamaica',
         p_gross=-50000,
+        year_start=2020,
+        year_end=2020,
         cycle_type=cycle
     )
 ```
+
+Kalina and Uehara run on an ammonia-water mixture (95 % ammonia by
+default, `ammonia_concentration` in `CycleConfig`), which boils and
+condenses over a range of temperatures. The plant sizes both heat
+exchangers along the temperature profiles of the seawater and of the
+mixture, and places the separator and the condenser outlet as far as
+the pinch allows, so the mixture gets credit for following the seawater
+temperature. With the temperature drops chosen per site, Kalina comes
+out 10 to 12 % below the ammonia Rankine cycle in LCOE at warm water of
+26-29 °C and cold water near 5 °C, and Uehara about 0.6 % below Kalina.
+
+The design search of the mixture cycles makes a regional run about twice
+as long as with the Rankine cycle: for 2103 sites over one year, about
+10 to 11 minutes of computation with Kalina or Uehara against 5.5 with
+closed Rankine on one core, before the data download and preprocessing.
 
 ### Multi-Year Analysis
 
@@ -407,7 +463,8 @@ import pandas as pd
 from otex.analysis import MonteCarloAnalysis, UncertaintyConfig
 
 # Load regional results
-results = pd.read_csv('...OTEC_sites_Jamaica_2020_50.0_MW_low_cost.csv', sep=';')
+run = 'Jamaica_rankine_closed_ammonia_offshore_2020_50.0_MW_low_cost'
+results = pd.read_csv(f'Data_Results/Jamaica/{run}/OTEC_sites_{run}.csv', sep=';')
 
 # Find best site
 best_site = results.loc[results['LCOE'].idxmin()]
@@ -445,11 +502,17 @@ Check that your region has sufficient water depth:
 ```python
 from otex.data import load_sites
 
-sites = load_sites()
-region_sites = sites[sites['region'] == 'YourRegion']
+region_sites = load_sites('YourRegion')
 print(f"Depths: {region_sites['water_depth'].describe()}")
 ```
 Sites need water depth of at least 600-1000m.
+
+### "Existing file ... cannot be reused"
+
+The region directory holds downloads from the other data source, or files
+that cover a different area than the current OTEX version requests. Delete
+or move the `T_*.nc` files named in the message so they are downloaded
+again, or pass a different `output_dir`.
 
 ### Download failures
 

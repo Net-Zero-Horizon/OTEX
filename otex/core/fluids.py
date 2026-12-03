@@ -16,6 +16,8 @@ Can use either:
 @author: OTEX Development Team
 """
 
+import functools
+
 import numpy as np
 from abc import ABC, abstractmethod
 
@@ -194,6 +196,26 @@ class WorkingFluid(ABC):
         return (s - s_f) / (s_g - s_f)
 
 
+def _preserve_input_shape(method):
+    """Return size-1 *array* inputs as arrays of the same shape.
+
+    ``CoolPropFluid._vectorize_coolprop`` hands back a Python float whenever
+    both of its inputs hold a single value, so a one-site array such as
+    ``np.array([28.0])`` used to come back as a float while ``np.array([28.0,
+    27.0])`` came back as an array. Downstream, ``otec_sizing`` then returned
+    a mix of floats and arrays for a single site and ``plant['m_WW_nom'][0]``
+    raised ``TypeError``. True scalars still return a float.
+    """
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        result = method(self, *args, **kwargs)
+        ref = next((a for a in (*args, *kwargs.values()) if a is not None), None)
+        if ref is not None and np.ndim(ref) > 0 and np.ndim(result) == 0:
+            return np.full(np.shape(ref), result, dtype=np.float64)
+        return result
+    return wrapper
+
+
 class CoolPropFluid(WorkingFluid):
     """
     Working fluid using CoolProp library for accurate properties
@@ -236,6 +258,14 @@ class CoolPropFluid(WorkingFluid):
         input1_arr = np.atleast_1d(input1_val)
         input2_arr = np.atleast_1d(input2_val)
 
+        # Empty input → empty output (no CoolProp call). Checked first: an
+        # empty array paired with a scalar otherwise reaches the scalar
+        # branch below and fails indexing element 0.
+        if input1_arr.size == 0:
+            return np.empty(input1_arr.shape, dtype=np.float64)
+        if input2_arr.size == 0:
+            return np.empty(input2_arr.shape, dtype=np.float64)
+
         # Determine the output shape. When one input is broadcast against
         # the other, the non-scalar shape wins. When both are arrays they
         # must already have matching shapes (CoolProp does element-wise).
@@ -259,10 +289,6 @@ class CoolPropFluid(WorkingFluid):
                 self.coolprop_name,
             )
 
-        # Empty input → empty output (no CoolProp call).
-        if input1_arr.size == 0 or input2_arr.size == 0:
-            return np.empty(original_shape, dtype=np.float64)
-
         # CoolProp.PropsSI requires 1-D inputs; flatten and reshape back.
         # When one input is scalar pass it as a Python float (broadcast).
         if input1_arr.size == 1:
@@ -279,6 +305,7 @@ class CoolPropFluid(WorkingFluid):
         )
         return np.asarray(result).reshape(original_shape)
 
+    @_preserve_input_shape
     def saturation_pressure(self, T):
         """Temperature in Celsius, returns pressure in bar"""
         T_arr = np.atleast_1d(T)
@@ -297,6 +324,7 @@ class CoolPropFluid(WorkingFluid):
 
         return p_Pa / 1e5  # Convert Pa to bar
 
+    @_preserve_input_shape
     def saturation_temperature(self, p):
         """Pressure in bar, returns temperature in Celsius"""
         p_arr = np.atleast_1d(p)
@@ -315,6 +343,7 @@ class CoolPropFluid(WorkingFluid):
 
         return T_K - 273.15
 
+    @_preserve_input_shape
     def enthalpy_liquid(self, T=None, p=None):
         """Returns enthalpy in kJ/kg"""
         if T is not None:
@@ -343,6 +372,7 @@ class CoolPropFluid(WorkingFluid):
             raise ValueError("Must provide either T or p")
         return h_J / 1000  # Convert J/kg to kJ/kg
 
+    @_preserve_input_shape
     def enthalpy_vapor(self, T=None, p=None):
         """Returns enthalpy in kJ/kg"""
         if T is not None:
@@ -371,6 +401,7 @@ class CoolPropFluid(WorkingFluid):
             raise ValueError("Must provide either T or p")
         return h_J / 1000  # Convert J/kg to kJ/kg
 
+    @_preserve_input_shape
     def entropy_liquid(self, T=None, p=None):
         """Returns entropy in kJ/kgK"""
         if T is not None:
@@ -399,6 +430,7 @@ class CoolPropFluid(WorkingFluid):
             raise ValueError("Must provide either T or p")
         return s_J / 1000  # Convert J/kgK to kJ/kgK
 
+    @_preserve_input_shape
     def entropy_vapor(self, T=None, p=None):
         """Returns entropy in kJ/kgK"""
         if T is not None:
@@ -427,6 +459,7 @@ class CoolPropFluid(WorkingFluid):
             raise ValueError("Must provide either T or p")
         return s_J / 1000  # Convert J/kgK to kJ/kgK
 
+    @_preserve_input_shape
     def density_liquid(self, T=None, p=None):
         """Returns density in kg/m3"""
         if T is not None:
@@ -481,20 +514,24 @@ class PolynomialAmmonia(WorkingFluid):
     def saturation_temperature(self, p):
         """
         Inverse of saturation pressure (numerical solution)
-        p in bar, returns T in Celsius
+        p in bar, returns T in Celsius, same shape as ``p`` (NaN for NaN)
+
+        The cubic increases everywhere (its derivative has no real root),
+        so Newton's method from the linear approximation finds the one
+        root. It used to run ``fsolve`` element by element over the first
+        axis, which for a 2-D ``p`` gave every row the temperature of its
+        first element.
         """
-        from scipy.optimize import fsolve
-
-        p = np.atleast_1d(p)
-        T_sat = np.zeros_like(p)
-
-        for i, p_val in enumerate(p):
-            # Initial guess: linear approximation
-            T_guess = (p_val - 4.25739601) / 0.1695763
-            # Solve for exact value
-            T_sat[i] = fsolve(lambda T: self.saturation_pressure(T) - p_val, T_guess)[0]
-
-        return T_sat
+        p = np.asarray(p, dtype=float)
+        T = (p - 4.25739601) / 0.1695763
+        with np.errstate(invalid='ignore'):
+            for _ in range(50):
+                step = ((self.saturation_pressure(T).reshape(T.shape) - p)
+                        / (0.00006588*T**2 + 0.00386206*T + 0.1695763))
+                T = T - step
+                if not np.any(np.abs(step) > 1e-10):
+                    break
+        return np.atleast_1d(T)
 
     def enthalpy_vapor(self, T=None, p=None):
         """
@@ -613,6 +650,40 @@ def get_working_fluid(fluid_type='ammonia', use_coolprop=True):
         else:
             raise ValueError(f"Polynomial correlations only available for ammonia. "
                            f"Install CoolProp to use {fluid_type}")
+
+
+# Saturation line of pure water, IAPWS-IF97 region 4 (Wagner et al. 2000,
+# J. Eng. Gas Turbines Power 122, 150-182). Within 0.01 % of IAPWS-95 between
+# 0 and 100 degC. The open (flash-steam) cycle uses it: its working fluid is
+# the seawater itself, evaporating and condensing as pure water.
+_IF97_N = (0.11670521452767e4, -0.72421316703206e6, -0.17073846940092e2,
+           0.12020824702470e5, -0.32325550322333e7, 0.14915108613530e2,
+           -0.48232657361591e4, 0.40511340542057e6, -0.23855557567849,
+           0.65017534844798e3)
+
+
+def water_saturation_pressure(T):
+    """Saturation pressure [bar] of pure water at ``T`` [°C] (IAPWS-IF97)."""
+    n = _IF97_N
+    T_K = np.asarray(T, dtype=float) + 273.15
+    theta = T_K + n[8] / (T_K - n[9])
+    A = theta**2 + n[0] * theta + n[1]
+    B = n[2] * theta**2 + n[3] * theta + n[4]
+    C = n[5] * theta**2 + n[6] * theta + n[7]
+    p = (2 * C / (-B + np.sqrt(B**2 - 4 * A * C)))**4 * 10.0
+    return float(p) if np.ndim(T) == 0 else p
+
+
+def water_saturation_temperature(p):
+    """Saturation temperature [°C] of pure water at ``p`` [bar] (IAPWS-IF97)."""
+    n = _IF97_N
+    beta = (np.asarray(p, dtype=float) / 10.0)**0.25
+    E = beta**2 + n[2] * beta + n[5]
+    F = n[0] * beta**2 + n[3] * beta + n[6]
+    G = n[1] * beta**2 + n[4] * beta + n[7]
+    D = 2 * G / (-F - np.sqrt(F**2 - 4 * E * G))
+    T = (n[9] + D - np.sqrt((n[9] + D)**2 - 4 * (n[8] + n[9] * D))) / 2 - 273.15
+    return float(T) if np.ndim(p) == 0 else T
 
 
 if __name__ == "__main__":

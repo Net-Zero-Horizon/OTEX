@@ -63,18 +63,27 @@ class HeatTransfer:
 
 @dataclass
 class TemperatureDeltas:
-    """Temperature difference ranges for optimization loops."""
+    """Ranges of the seawater temperature drops that ``on_design_analysis``
+    searches for the lowest LCOE.
+
+    The ranges bracket the optimum at OTEC conditions (warm water
+    24-30 °C, cold water 4-8 °C, 20-100 km from shore): 3-5.5 K for the
+    warm water and 3.5-8.5 K for the cold water, the larger values for
+    the mixture cycles, whose glide follows a larger drop. The old upper
+    bound of 5 K cut off the cold-water optimum, by up to 1.5 % of LCOE
+    for closed Rankine and 4.6 % for Kalina and Uehara.
+    """
 
     # Warm water temperature drop range
     dT_WW_min: float = 2.0              # °C - Minimum ΔT warm water
-    dT_WW_max: float = 5.0              # °C - Maximum ΔT warm water
+    dT_WW_max: float = 8.0              # °C - Maximum ΔT warm water
 
     # Cold water temperature rise range
     dT_CW_min: float = 2.0              # °C - Minimum ΔT cold water
-    dT_CW_max: float = 5.0              # °C - Maximum ΔT cold water
+    dT_CW_max: float = 10.0             # °C - Maximum ΔT cold water
 
-    # Loop interval
-    interval: float = 0.5               # °C - Step size for optimization loops
+    # Resolution of the search
+    interval: float = 0.5               # °C
 
 
 @dataclass
@@ -94,8 +103,13 @@ class Efficiencies:
     sw_pump_hydraulic: float = 0.80     # Hydraulic efficiency
     sw_pump_electrical: float = 0.95    # Electrical efficiency
 
-    # Transmission (set dynamically based on distance)
-    transmission: float = 0.0           # Placeholder, updated during analysis
+    # Transmission. 1.0 = net power at the plant terminals (no export
+    # loss). Regional pipelines overwrite ``inputs['eff_trans']`` per site
+    # from the distance to shore; standalone callers who want delivered
+    # power must set it BEFORE calling ``otec_sizing``, which bakes it
+    # into ``p_net_nom``. The old 0.0 placeholder zeroed the net power of
+    # any plant sized without that step.
+    transmission: float = 1.0
 
     # Rankine Hybrid (Open-Closed): design-time power uplift attributed to
     # the secondary flash-steam turbine. Applied only when the cycle is
@@ -204,7 +218,15 @@ class CycleConfig:
     ] = 'ammonia'
 
     use_coolprop: bool = True           # Use CoolProp for fluid properties
-    ammonia_concentration: float = 0.7  # NH3 mass fraction for Kalina/Uehara
+    # NH3 mass fraction of the basic solution for Kalina/Uehara. With the
+    # default split ratio (0.70) it comes within 1.5 % of the lowest LCOE
+    # over composition and split ratio at warm water of 22-30 degC (see
+    # KalinaCycle). Leaner solutions leave little pressure
+    # drop for the turbine at OTEC temperatures: the default 50 MW plant
+    # nets 30 MW at 0.95, 17 MW at 0.90, and has no design at 0.80 or 0.70
+    # (the separator cannot boil off 70 % of the solution below the warm
+    # seawater temperature).
+    ammonia_concentration: float = 0.95
 
 
 @dataclass
@@ -518,11 +540,12 @@ class OTEXConfig:
             'eff_turb_mech': self.efficiencies.turbine_mechanical,
             'eff_trans': self.efficiencies.transmission,
             'hybrid_secondary_boost': self.efficiencies.hybrid_secondary_boost,
-            # Seawater-pump efficiency. Two aliases are exposed so external
-            # callers can override either the terse (``eff_hyd``/``eff_el``,
-            # used internally by :func:`plant.sizing.seawater_pipe_sizing`)
-            # or the descriptive (``eff_sw_pump_*``) form; both are read by
-            # :func:`plant.sizing.seawater_pipe_sizing` since 0.5.3.
+            # Seawater-pump efficiency under two names, the terse
+            # (``eff_hyd``/``eff_el``) and the descriptive
+            # (``eff_sw_pump_*``). A caller who changes one must change
+            # both: sizing and operation read them through
+            # :func:`plant.utils.seawater_pump_efficiency`, which raises
+            # ``ValueError`` if they differ.
             'eff_hyd': self.efficiencies.sw_pump_hydraulic,
             'eff_el': self.efficiencies.sw_pump_electrical,
             'eff_sw_pump_hyd': self.efficiencies.sw_pump_hydraulic,
