@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-03
+
 ### Fixed
 - **Quickstart reported net power = 0 and parasitic load = gross power.**
   The transmission-efficiency default in ``Efficiencies.transmission``
@@ -1089,8 +1091,17 @@ pip install SALib>=1.4.0
 
 ---
 
-[Unreleased]: https://github.com/msotocalvo/OTEX/compare/v0.3.1...HEAD
-[0.3.1]: https://github.com/msotocalvo/OTEX/releases/tag/v0.3.1
-[0.3.0]: https://github.com/msotocalvo/OTEX/releases/tag/v0.3.0
-[0.2.0]: https://github.com/msotocalvo/OTEX/releases/tag/v0.2.0
-[0.1.0]: https://github.com/msotocalvo/OTEX/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Net-Zero-Horizon/OTEX/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.6.0
+[0.5.3]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.5.3
+[0.5.2]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.5.2
+[0.5.1]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.5.1
+[0.5.0]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.5.0
+[0.4.1]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.4.1
+[0.3.1]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.3.1
+[0.3.0]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.3.0
+[0.2.0]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.2.0
+[0.1.4.2]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.1.4.2
+[0.1.4.1]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.1.4.1
+[0.1.4]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.1.4
+[0.1.3]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.1.3

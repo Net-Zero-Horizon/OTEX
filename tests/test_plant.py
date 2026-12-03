@@ -670,6 +670,7 @@ class TestOffDesignRegulation:
     def test_pressure_regulation_follows_the_working_fluid(self):
         """Regression: off-design pressures came from the ammonia
         polynomial whatever the working fluid."""
+        pytest.importorskip('CoolProp')  # R134a has no polynomial fallback
         from otex.config import parameters_and_constants
         from otex.plant.components import pressure_regulation
         from otex.plant.sizing import otec_sizing
