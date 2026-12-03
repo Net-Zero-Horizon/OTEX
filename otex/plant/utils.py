@@ -11,6 +11,34 @@ import numpy as np
 
 from ..core.fluids import water_saturation_pressure, water_saturation_temperature
 
+def seawater_pump_efficiency(inputs):
+    """Hydraulic and electrical efficiency of the seawater pumps.
+
+    :func:`otex.config.parameters_and_constants` gives each under two
+    names: ``eff_hyd`` / ``eff_el`` and ``eff_sw_pump_hyd`` /
+    ``eff_sw_pump_el``. Either name may be given alone; when both are
+    given they must agree, as there is no telling which one the caller
+    meant. Sizing and off-design operation both read the efficiencies
+    here, so a plant pumps with the same efficiency at design and in
+    operation.
+
+    Raises:
+        ValueError: both names of an efficiency are given, with different
+            values.
+        KeyError: an efficiency is given under neither name.
+    """
+    efficiencies = []
+    for terse, descriptive in (('eff_hyd', 'eff_sw_pump_hyd'), ('eff_el', 'eff_sw_pump_el')):
+        a, b = inputs.get(terse), inputs.get(descriptive)
+        if a is None and b is None:
+            raise KeyError(f"inputs need the seawater-pump efficiency '{descriptive}' (or '{terse}').")
+        if a is not None and b is not None and np.any(np.asarray(a) != np.asarray(b)):
+            raise ValueError(
+                f"inputs['{terse}'] = {a} and inputs['{descriptive}'] = {b} are two names of "
+                f"one seawater-pump efficiency and must agree: set both to the value you mean.")
+        efficiencies.append(b if b is not None else a)
+    return tuple(efficiencies)
+
 def pressure_drop(T_water_ts,u_water_ts,d_pipes,rho_water,roughness_pipe,length,K_L,u_HX):
     
     dyn_visc = 0.000000344285714*T_water_ts**2-0.000047107142857*T_water_ts+0.001766642857143        

@@ -540,11 +540,12 @@ class OTEXConfig:
             'eff_turb_mech': self.efficiencies.turbine_mechanical,
             'eff_trans': self.efficiencies.transmission,
             'hybrid_secondary_boost': self.efficiencies.hybrid_secondary_boost,
-            # Seawater-pump efficiency. Two aliases are exposed so external
-            # callers can override either the terse (``eff_hyd``/``eff_el``,
-            # used internally by :func:`plant.sizing.seawater_pipe_sizing`)
-            # or the descriptive (``eff_sw_pump_*``) form; both are read by
-            # :func:`plant.sizing.seawater_pipe_sizing` since 0.5.3.
+            # Seawater-pump efficiency under two names, the terse
+            # (``eff_hyd``/``eff_el``) and the descriptive
+            # (``eff_sw_pump_*``). A caller who changes one must change
+            # both: sizing and operation read them through
+            # :func:`plant.utils.seawater_pump_efficiency`, which raises
+            # ``ValueError`` if they differ.
             'eff_hyd': self.efficiencies.sw_pump_hydraulic,
             'eff_el': self.efficiencies.sw_pump_electrical,
             'eff_sw_pump_hyd': self.efficiencies.sw_pump_hydraulic,

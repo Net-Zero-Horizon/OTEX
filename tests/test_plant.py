@@ -810,6 +810,64 @@ class TestPipeCalculations:
         # CW intake is typically at 1000m depth, WW at 20m
         assert inputs['length_CW'] > inputs['length_WW']
 
+    @staticmethod
+    def _seawater_pumps(change):
+        """Seawater pump power at design and in operation at the design
+        temperatures, for inputs changed by ``change``."""
+        from otex.config import parameters_and_constants
+        from otex.plant.off_design_analysis import on_design_analysis
+        from otex.plant.operation import otec_operation
+
+        inputs = parameters_and_constants(p_gross=-50000, cycle_type='rankine_closed')
+        change(inputs)
+        inputs['dist_shore'] = np.full((1, 2), 20.0)
+        inputs['eff_trans'] = np.full((1, 2), 1.0)
+        T_WW, T_CW = np.array([26.0, 28.0]), np.array([5.0, 5.0])
+        plant, _ = on_design_analysis(T_WW, T_CW, inputs, 'low_cost')
+        op = otec_operation(plant, np.tile(T_WW, (2, 1)), np.tile(T_CW, (2, 1)), inputs)
+        design = np.ravel(plant['p_pump_WW_nom']) + np.ravel(plant['p_pump_CW_nom'])
+        operation = np.asarray(op['p_pump_WW'])[0] + np.asarray(op['p_pump_CW'])[0]
+        return design, operation
+
+    def _set_both(inputs):
+        inputs['eff_hyd'] = inputs['eff_sw_pump_hyd'] = 0.6
+
+    def _descriptive_only(inputs):
+        del inputs['eff_hyd'], inputs['eff_el']
+        inputs['eff_sw_pump_hyd'] = 0.6
+
+    def _terse_only(inputs):
+        del inputs['eff_sw_pump_hyd'], inputs['eff_sw_pump_el']
+        inputs['eff_hyd'] = 0.6
+
+    @pytest.mark.parametrize('change', [_set_both, _descriptive_only, _terse_only])
+    def test_operation_pumps_with_the_design_efficiency(self, change):
+        """Regression: operation read only ``eff_hyd`` / ``eff_el`` while
+        sizing read ``eff_sw_pump_*`` first, so a plant could pump 25 %
+        more or less at its own design temperatures than it was sized
+        for. Either name alone, or both agreeing, now apply to both."""
+        base, _ = self._seawater_pumps(lambda inputs: None)
+        design, operation = self._seawater_pumps(change)
+        np.testing.assert_allclose(operation, design, rtol=1e-9)
+        # 0.6 instead of 0.8 (the drops of the cheapest plant move too)
+        assert np.all(np.abs(design) > 1.2 * np.abs(base))
+
+    @pytest.mark.parametrize('name', ['eff_hyd', 'eff_sw_pump_hyd', 'eff_el', 'eff_sw_pump_el'])
+    def test_disagreeing_pump_efficiency_names_raise(self, name):
+        """The two names of one efficiency must agree: which one the
+        caller meant cannot be told. Sizing used the descriptive one, with
+        a warning, which ignored a change of the terse one."""
+        from otex.config import parameters_and_constants
+        from otex.plant.sizing import otec_sizing
+        from otex.plant.utils import seawater_pump_efficiency
+
+        inputs = parameters_and_constants(p_gross=-50000, cycle_type='rankine_closed')
+        inputs[name] = 0.6
+        with pytest.raises(ValueError, match='must agree'):
+            seawater_pump_efficiency(inputs)
+        with pytest.raises(ValueError, match='must agree'):
+            otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0, inputs, 'low_cost')
+
     def test_an_infeasible_design_leaves_the_others_alone(self):
         """Regression: a design needing more than 1000 pipe pairs (or a
         velocity below 0.1 m/s) stopped the pressure-drop iteration of

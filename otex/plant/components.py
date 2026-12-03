@@ -15,7 +15,8 @@ Created on Mon Feb 27 10:34:18 2023
 
 import numpy as np
 from .utils import (pressure_drop, _mixture_cycle, evaporator_heat, condenser_heat,
-                    pure_fluid_saturation_pressure, mixture_enthalpies, mixture_cycle_type)
+                    pure_fluid_saturation_pressure, mixture_enthalpies, mixture_cycle_type,
+                    seawater_pump_efficiency)
 from .heat_exchangers import Profile, duty_for_area, flow_for_area
 
 def pressure_regulation(T_water_profiles,otec_plant_nom,inputs,HX):
@@ -168,7 +169,10 @@ def seawater_pipes_operation(otec_plant_nom,inputs,m_water_ts,t_water_in,rho_wat
     
     p_drop_ts = pressure_drop(t_water_in,u_water_ts,d_pipes,rho_water,roughness_pipe,length,K_L,u_HX_ts)
     
-    p_pump_ts = m_water_ts/rho_water*p_drop_ts/inputs['eff_hyd']/inputs['eff_el']
+    # The efficiencies sizing used: this read only ``eff_hyd`` / ``eff_el``,
+    # so overriding ``eff_sw_pump_*`` changed the design pumps alone.
+    eff_hyd,eff_el = seawater_pump_efficiency(inputs)
+    p_pump_ts = m_water_ts/rho_water*p_drop_ts/eff_hyd/eff_el
     
     return p_drop_ts,p_pump_ts
     

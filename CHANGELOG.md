@@ -325,6 +325,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not match its pipes. Now only that design is NaN. The number of pipe
   pairs comes from the diameter limit directly instead of a loop of up
   to 1000 passes; results of feasible designs are identical.
+- **Off-design operation ignored ``eff_sw_pump_hyd`` /
+  ``eff_sw_pump_el``, and sizing could ignore ``eff_hyd`` / ``eff_el``.**
+  The inputs carry each seawater-pump efficiency under two names. When
+  they differed, sizing took the descriptive one with a warning, so a
+  change of ``eff_hyd`` alone was dropped, while operation read only
+  ``eff_hyd`` / ``eff_el``. Changing one name gave a plant that, at its
+  own design temperatures, pumped with another efficiency than it was
+  sized for: with ``eff_sw_pump_hyd=0.6`` a 50 MW plant was sized for
+  19.2 MW of seawater pumping and ran with 14.4 MW. Both now read the
+  efficiencies through ``otex.plant.utils.seawater_pump_efficiency``,
+  which takes either name alone but raises ``ValueError`` when both are
+  given with different values: set both to the value you mean. Results
+  with the default efficiencies are unchanged.
 - **The polynomial ammonia (``use_coolprop=False``) inverted its
   saturation curve over the first axis only**, so a 2-D pressure (hours
   by sites) gave every row the temperature of its first element, and a

@@ -126,7 +126,7 @@ def build_inputs(*,
     inputs['eff_turb_el'] = eff_turb_el
     inputs['eff_isen_pump'] = eff_pump_iso
     inputs['eff_pump_NH3_mech'] = eff_pump_mech
-    # seawater_pipe_sizing reads eff_hyd / eff_el directly (not sw_pump_*)
+    # Both names of the seawater-pump efficiencies, so they agree
     inputs['eff_hyd'] = eff_sw_pump_hyd
     inputs['eff_el'] = eff_sw_pump_el
     inputs['eff_sw_pump_hyd'] = eff_sw_pump_hyd

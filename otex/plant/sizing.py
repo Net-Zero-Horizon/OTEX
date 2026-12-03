@@ -17,7 +17,8 @@ import numpy as np
 from .utils import (saturation_pressures_and_temperatures, enthalpies_entropies, pressure_drop,
                     working_fluid_pump_power, evaporator_heat, condenser_heat,
                     secondary_power_factor, vacuum_pump_power, _mixture_cycle,
-                    mixture_design, mixture_enthalpies, mixture_cycle_type)
+                    mixture_design, mixture_enthalpies, mixture_cycle_type,
+                    seawater_pump_efficiency)
 from .heat_exchangers import area
 from ..config import parameters_and_constants
 
@@ -162,29 +163,8 @@ def seawater_pipe_sizing(T_in,m_water,rho,length,inputs):
         print(f"    WARNING: Outer loop max iterations reached. Setting infeasible designs to NaN.")
         p_drop[p_drop >= max_p] = np.nan
        
-    # SW-pump efficiency comes as two aliases from
-    # :class:`otex.config.OTEXConfig.to_dict`: the legacy terse form
-    # (``eff_hyd``/``eff_el``) and the descriptive
-    # (``eff_sw_pump_hyd``/``eff_sw_pump_el``). Both are read here to
-    # honour whichever the caller overrode; if they diverge we assume the
-    # descriptive form is the user's edit and issue a warning so silent
-    # bugs (e.g. overriding only one alias in a benchmark script) surface.
-    eff_hyd_legacy = inputs.get('eff_hyd')
-    eff_el_legacy = inputs.get('eff_el')
-    eff_hyd_desc = inputs.get('eff_sw_pump_hyd', eff_hyd_legacy)
-    eff_el_desc = inputs.get('eff_sw_pump_el', eff_el_legacy)
-    if (eff_hyd_legacy is not None and eff_hyd_desc != eff_hyd_legacy) or \
-       (eff_el_legacy is not None and eff_el_desc != eff_el_legacy):
-        import warnings
-        warnings.warn(
-            f"SW-pump efficiency aliases diverge: eff_hyd={eff_hyd_legacy}, "
-            f"eff_sw_pump_hyd={eff_hyd_desc}; eff_el={eff_el_legacy}, "
-            f"eff_sw_pump_el={eff_el_desc}. Using the descriptive form.",
-            stacklevel=2,
-        )
-    eff_hyd_val = eff_hyd_desc if eff_hyd_desc is not None else eff_hyd_legacy
-    eff_el_val = eff_el_desc if eff_el_desc is not None else eff_el_legacy
-    p_pump = m_water/rho*p_drop/eff_hyd_val/eff_el_val
+    eff_hyd,eff_el = seawater_pump_efficiency(inputs)
+    p_pump = m_water/rho*p_drop/eff_hyd/eff_el
     
     pipes = {
         'd_pipes': d_pipes,
