@@ -283,6 +283,11 @@ class TestUeharaTopology:
         assert states['T_15'] == pytest.approx(T_sat, abs=1e-6)
         assert states['h_15'] == pytest.approx(mix.enthalpy_liquid(T_sat, states['p_ext'], 0.95),
                                                abs=1e-4)
+        # Regression: h_15 equals the saturated enthalpy up to round-off,
+        # and where round-off put it just below, the outlet temperature
+        # came from one linear step from the condensate, 0.01 K off.
+        T_liquid = cycle._liquid_temperature(states['h_15'], states['T_13'], states['p_ext'], 0.95)
+        assert T_liquid == pytest.approx(T_sat, abs=1e-8)
 
     def test_condenser_holds_the_leaner_condensate(self):
         """The condensate is leaner than the basic solution, so its bubble

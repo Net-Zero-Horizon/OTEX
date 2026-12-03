@@ -812,10 +812,22 @@ class _AbsorptionCycle(ThermodynamicCycle):
         return T_cond, p_cond
 
     def _liquid_temperature(self, h, T_near, p, x):
-        """Temperature [°C] of a liquid of enthalpy ``h`` a little above ``T_near``."""
+        """Temperature [°C] of a liquid of enthalpy ``h``, starting from ``T_near``.
+
+        Chord steps with the heat capacity at ``T_near``, to 1e-9 K. The
+        single step this used to take missed by 0.01 K from 6 K away (the
+        feed-heater outlet of the Uehara cycle, the evaporator inlet), and
+        which way the saturated feed heater went depended on round-off.
+        """
         mix = self.mixture
         cp = mix.enthalpy_liquid(T_near + 0.5, p, x) - mix.enthalpy_liquid(T_near - 0.5, p, x)
-        return T_near + (h - mix.enthalpy_liquid(T_near, p, x)) / cp
+        T = T_near + (h - mix.enthalpy_liquid(T_near, p, x)) / cp
+        for _ in range(20):
+            step = (h - mix.enthalpy_liquid(T, p, x)) / cp
+            T = T + step
+            if not np.any(np.abs(step) > 1e-9):
+                break
+        return T
 
     def _pump(self, h_in, T_in, p_in, p_out, x, eff_pump):
         """Enthalpy and temperature after pumping a liquid from ``p_in`` to ``p_out``."""
