@@ -294,7 +294,8 @@ def run_regional_analysis(
 
     if inputs['n_years'] > 1:
         from otex.economics.costs import lcoe_crf
-        otec_plants['LCOE_legacy'] = lcoe_crf(otec_plants, inputs, otec_plants['p_net'])
+        otec_plants['LCOE_legacy'] = lcoe_crf(otec_plants, inputs, otec_plants['p_net'],
+                                               otec_plants.get('m_water'))
         otec_plants['p_net_by_year'] = p_net_by_year
         otec_plants['annual_energy_MWh'] = annual_energy_MWh
         otec_plants['simulated_years'] = sim_years
@@ -308,6 +309,9 @@ def run_regional_analysis(
     sites['AEP'] = annual_energy_MWh.mean(axis=0)
     sites['CAPEX'] = otec_plants['CAPEX'].T / 1_000_000
     sites['LCOE'] = otec_plants['LCOE'].T
+    if 'm_water' in otec_plants:
+        # Fresh water of the open and hybrid cycles, mean over the run with the availability [m3/day].
+        sites['water_m3_day'] = np.nanmean(otec_plants['m_water'], axis=0) * 86.4 * inputs['availability_factor']
     if inputs['n_years'] > 1:
         sites['LCOE_legacy'] = otec_plants['LCOE_legacy'].T
         # Inter-annual variability of AEP (MWh).

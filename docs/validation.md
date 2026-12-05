@@ -73,27 +73,38 @@ the cold water as well. The SERI design of a 1 MW plant (Penney et al. 1984,
 Table 2) needs 9.5 % of the gross power with 80 % efficient compressors and
 direct contact, 5 % for the gases of the warm water and its air leaks.
 OTEX's open cycle condenses on a surface, so only the warm water meets the
-vacuum, and its default is that 5 %. The uncertainty analysis of the open
-and hybrid cycles samples it up to the 17 % of NELHA.
+vacuum, and its default is that 5 %. The hybrid's desalination stage has no
+turbine, so its vacuum system goes with the warm-water flow: 80 kW of
+centrifugal compressors for the 6156 kg/s of Vega's 1.8 MW design (Vega
+2023, Appendix 6, section 7), 4.4 % of that plant's gross power. The
+uncertainty analysis samples both up to 3.4 times the default, the ratio of
+NELHA's 17 % to 5 %.
 
 ### Uehara cycle
 
 Saga University 30 kW Uehara plant (Ikegami, Yasunaga & Harada 2006, pp.
-32-38): a 5-hour steady run with a basic solution of 0.95 NH3.
+32-38): a 5-hour steady run with a basic solution of 0.95 NH3 at 2.07 kg/s,
+which takes 1684 kW in the evaporator from 17.3 °C (Figs. 9-10) and reaches
+the separator at about 906 kPa. The duty rests on a 2.1 K warm-water drop
+measured to ±0.1 K per sensor, so it is known to ±7 %.
 
-| Vapour fraction at the separator (27.2 °C, 891.9 kPa) | |
+| Vapour fraction at the separator | |
 |---|---|
 | Measured, vapour and solution flowmeters (Table 4) | 0.573 ± 0.01 |
 | Measured, from the lean-liquid composition 0.86 (Fig. 7) | 0.644 |
-| OTEX, phase equilibrium (Ibrahim & Klein 1993) | 0.714 ± 0.004 |
+| OTEX, phase equilibrium at the evaporator duty (Ibrahim & Klein 1993) | 0.657 ± 0.046, at 26.5 °C |
 
-The plant used the same property formulation (M-PROPATH), so the difference
-is not in the properties: the real separator delivered 10-20 % less vapour
-than phase equilibrium at its measured temperature and pressure. OTEX, like
-the cycle models it was checked against, assumes equilibrium, which makes
-its Kalina and Uehara plants optimistic by an amount these data cannot fix
-for other separators. The two measured fractions disagree with each other
-by more than their stated precision.
+Equilibrium agrees with the fraction from the lean-liquid composition, and
+its lean liquid (0.855 NH3 at 26.5 °C) with the measured one. The
+flowmeters give 13 % less vapour, outside the uncertainty of the duty; the
+two measurements disagree with each other by more than their stated
+precision, and Yasunaga, Ikegami & Monde put the flowmeter shortfall down to friction
+in the separator mesh without measuring it. These data do not settle whether
+a real separator falls short of equilibrium, which OTEX assumes for its
+Kalina and Uehara plants. The 27.2 °C and 891.9 kPa of p. 36 are the
+first-turbine inlet, about 0.7 K warmer than the liquid in the separator;
+equilibrium there (0.714) needs 50 kJ/kg more heat than the evaporator
+delivered.
 
 ### Heat exchangers
 
@@ -109,13 +120,15 @@ values, at the design velocity of each unit unless noted:
 | Makai thin-foil plate, 100 kW (HNEI 2018-20) | 1.0 | — / 3.7-4.2 | 14-17 |
 | Saga plates (Yasunaga et al. 2018, Table 2), over the tested velocities | 0.2-1.8 | 0.7-6.0 | 3-160 |
 | Saga 30 kW plant (Ikegami et al. 2006) | 0.59 / 0.35 | 1.41 / 0.73 | — |
-| OTEX defaults | 1.0 | 4.5 / 3.5 | 15 (K_L = 30) |
+| Steam surface condensers, 1.8 MW open cycle (Vega 2023, App. 6 section 6) | — | — / 1.44 tube and shell (Toshiba), 2.2 compact channel (tested at NELHA) | 11.9 (tube and shell) |
+| OTEX defaults | 1.0 | 4.5 / 3.5, steam 2.0 | 15 (K_L = 30) |
 
 U and the pressure loss go together for each design. OTEX's default loss
 is that of Makai's thin-foil units, whose condenser U is close to OTEX's.
 The default uncertainty ranges (`get_default_parameters`) sample U over the
-seawater units of this table (2.8-5.6 / 1.8-4.2 kW/m²K) and K_L from the
-shell-and-tube units (about 10) to the best Saga plate (128). Sampled
+seawater units of this table (2.8-5.6 / 1.8-4.2 kW/m²K, steam condensers
+1.4-2.2) and K_L from the shell-and-tube units (about 10) to the best Saga
+plate (128). Sampled
 independently, they also pair a high U with a low loss, which no measured
 unit does.
 
@@ -145,5 +158,11 @@ unit does.
   research: progress summary and a design study. SERI/TP-252-2331.
 - Vega, L. A. (1997). Final report on accelerated life test of the USDOE
   OC-OTEC experimental system. DOE/CH/10539-T1.
+- Vega, L. A. (2023). OTEC economics: an update. Appendix 6: 1.8 MW (gross)
+  land-based OC-OTEC.
+- Yasunaga, T., Ikegami, Y., Monde, M. Performance test of 30 kW OTEC
+  system using ammonia/water as working fluid (effects of heat source
+  temperature and flow rate). Institute of Ocean Energy, Saga University,
+  section 4.1.
 - Yasunaga, T., Noguchi, T., Morisaki, T., Ikegami, Y. (2018). Basic heat
   exchanger performance evaluation method on OTEC. J. Mar. Sci. Eng. 6, 32.

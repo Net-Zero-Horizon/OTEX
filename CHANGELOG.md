@@ -14,10 +14,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   measured conditions from OTEC-1 (density head), the NELHA 210 kW
   open-cycle plant (flash and expansion) and the Saga 30 kW Uehara plant
   (separator), and the page collects measured heat-exchanger U and seawater
-  losses next to OTEX's defaults. The separator of the Saga plant delivered
-  10-20 % less vapour than the phase equilibrium OTEX assumes.
+  losses next to OTEX's defaults. At the Saga separator, phase equilibrium
+  at the measured evaporator duty agrees with the vapour fraction from the
+  lean-liquid composition; the flowmeters give 13 % less vapour.
 - ``otex-regional --installation onshore`` runs plants on the coast from
   the command line.
+- **Fresh water of the open and hybrid cycles.** The plants report it
+  (``m_water_nom`` at design, ``m_water`` in operation, ``water_m3_day`` in
+  the regional CSV), and every LCOE credits it at
+  ``Economics.water_price``, 0.5 USD/m³: the rate of the largest
+  reverse-osmosis plants; Vega (2023) takes 1.5 for 2000-6000 m³/day. The
+  cost breakdown reports the credit as ``water_credit`` [USD/yr].
+- ``HeatTransfer.U_steam_cond`` (2.0 kW/m²K) for the steam surface
+  condensers of the open and hybrid cycles: 1.44 for Toshiba's
+  tube-and-shell design and 2.2 for the compact-channel unit tested at
+  NELHA (Vega 2023, Appendix 6). Until now the open cycle condensed its
+  steam with the ammonia condenser's 3.5.
 
 ### Changed
 - **The modules derived from pyOTEC are rewritten** (sizing, off-design
@@ -71,40 +83,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A 100 MW plant at 1000 m (27 / 5 °C, 20 km offshore) goes from 57.84 to
   77.59 MW net and from 27.66 to 20.34 ct/kWh; at 3000 m from 55.27 to
   75.02 MW and from 44.23 to 32.31 ct/kWh.
-- **The vacuum system of the open and hybrid cycles draws 5 %** of the
-  steam-turbine power, instead of 3.5 and 2.5 % without a source: the
+- **The vacuum system of the open cycle draws 5 %** of the
+  steam-turbine power, instead of 3.5 % without a source: the
   warm-water gases and air leaks of the SERI 1 MW design with 80 %
   compressors (Penney et al. 1984, Table 2). A 10 MW open-cycle plant
   goes from 7.50 to 7.35 MW net.
 - **The default uncertainty ranges span the measurements**
   (``docs/validation.md``): U_evap 2.8-5.6 and U_cond 1.8-4.2 kW/m²K
   instead of ±10 %, ``K_L`` 10-130, and for the open and hybrid cycles
-  the vacuum system 3.5-17 %, triangular around the defaults.
-  ``get_default_parameters`` takes the ``cycle_type``, and the analyses
-  use that of their cycle when no ``config`` is given.
+  the vacuum system up to 3.4 times its default (17 % of the gross for the
+  open cycle) and the steam condenser 1.4-2.2 kW/m²K, triangular around
+  the defaults, and the water price 0.5-1.5 USD/m³. Onshore plants sample
+  their building over 0.5-2 times its default and the intake works over
+  0.25-1.5 (``capex_intake_factor``). ``get_default_parameters`` takes the
+  ``cycle_type`` and ``installation_type``, and the analyses use those of
+  their plant when no ``config`` is given.
 - **Every LCOE is the NPV of ``lcoe_npv``**, including single-year runs:
   ``otec_operation`` and ``lcoe_time_series`` take the ``timestamp``.
   With the default 0.5 %/yr degradation a single-year LCOE rises by
   about 4 %. ``lcoe_crf`` keeps the single-rate formula, which regional
   multi-year runs report as ``LCOE_legacy``.
-- **The hybrid cycle's flash stage is an open cycle on the seawater
-  leaving the closed loop** (``otex.plant.flash``) instead of a fixed 10 %
-  of the main turbine. The warm water from the evaporator flashes, the
-  steam drives a second turbine and condenses on the cold water from the
-  closed-loop condenser; at design the stage cools the warm water by the
-  amount that gives its turbine the most power. Its flash chamber and
-  condenser are sized like the open cycle's and paid for, with the second
-  turbine; each seawater stream crosses two exchangers (twice ``K_L``);
-  off-design the stage follows the regulation rule of the closed loop.
-  The water leaving the closed loop at 24 / 8 °C still drives about 0.6
-  of the main turbine's power: a 100 MW hybrid at 27 / 5 °C, 20 km
-  offshore, goes from 86.1 to 119.9 MW net, from 918 to 1246 M USD and
-  from 18.12 to 17.67 ct/kWh. The plant dict and the operation results
-  report ``p_flash``, ``m_steam``, ``Q_flash``, ``Q_flash_cond``, and the
-  design ``T_flash_nom``, ``T_flash_cond_nom``, ``A_flash`` and
-  ``A_flash_cond``. ``RankineOpenCycle`` computes the same flows, pump
-  powers and duties as the plant model; ``Q_cond`` of the absorption
-  cycles is negative like that of the others.
+- **The hybrid cycle desalinates the seawater leaving its closed loop**
+  (``otex.plant.flash``), as in the hybrid plant of Vega (2002), instead
+  of adding a fixed 10 % to the turbine power. The warm water from the
+  evaporator flashes under vacuum and the steam condenses as fresh water
+  on the cold water from the closed-loop condenser, without a turbine: at
+  the steam-turbine cost of Vega (2023, below) a turbine on this stage
+  costs more than its power is worth. At design the stage uses the whole
+  temperature difference left, less a pinch at each exchanger; off-design
+  its flash chamber and condenser keep their conductance and the steam
+  settles where they balance. The flash chamber is priced per kg/s of
+  warm water and the condenser by its area at ``U_steam_cond``; its vacuum
+  system draws 80 kW per 6156 kg/s of warm water (Vega 2023, Appendix 6);
+  each seawater stream crosses two exchangers (twice ``K_L``). A 100 MW
+  hybrid at 27 / 5 °C, 20 km offshore, goes from 86.1 to 66.4 MW net and
+  from 918 to 1186 M USD, and makes 210,700 m³/day of fresh water. Its
+  LCOE goes from 18.12 to 23.76 ct/kWh with water at 0.5 USD/m³ (10.53 at
+  1.5), against 20.10 for the closed cycle; the stage pays from about
+  0.8 USD/m³. The plant dict reports ``m_water_nom``,
+  ``T_flash_nom``, ``Q_flash_nom``, ``UA_flash`` and ``A_flash_cond``, the
+  operation results ``m_water``, ``T_flash`` and ``Q_flash``.
+  ``RankineOpenCycle`` computes the same flows, pump powers and duties as
+  the plant model; ``Q_cond`` of the absorption cycles is negative like
+  that of the others.
+- **The open cycle's turbine and flash evaporator are priced as Vega's**
+  (2023, Appendix 6) instead of as an ammonia turbine and heat exchanger:
+  turbine-generator units of 5.46 M USD 2021 for 2596 m³/s of exhaust
+  steam each (26.08 kg/s at 1.29 kPa and 98 % quality), counted
+  continuously, and the flash evaporator at 256 USD per kg/s of warm
+  water. The exhaust volume uses ``water_vapour_volume`` (ideal gas at the
+  IAPWS-IF97 saturation pressure, within 0.2 % of IAPWS-95). With the
+  steam condenser and the water credit, a 100 MW open-cycle plant at
+  27 / 5 °C, 20 km offshore, goes from 916 to 1187 M USD and from 20.95
+  to 24.64 ct/kWh, with 90,100 m³/day of fresh water; a 10 MW plant from
+  35.39 to 38.71 ct/kWh.
+- **Onshore plants pay for a building, their intake works and their grid
+  connection** instead of fixed fractions without a source (40 % of the
+  platform, 30 % of the deployment, 75 USD/kW of cable). The building is
+  0.1 of the floating platform and the deployment 0.6 of the offshore one
+  (the installation of Vega & Martin 2024 without mooring and cable). The
+  substation and line cost 152 USD/kW of net power at 50 MW, scaled with
+  exponent 0.56 (EIA / Sargent & Lundy 2024, binary geothermal and coal
+  plants). The intake works are those itemised for Kumejima (2011): reef
+  crossing, pipe protection, pump pit and land piping, 42.3 M USD for
+  2.70 m³/s of cold water and 15.1 M USD for 3.375 m³/s of warm water,
+  growing as the flow to the power 0.24 as the same report's estimate
+  (``intake_CAPEX``). A 100 MW plant at 27 / 5 °C 1 / 5 / 20 km from the
+  coast goes from 16.91 / 38.03 / 141.76 to 19.12 / 40.31 / 144.40
+  ct/kWh, a 10 MW plant 1 km from the coast from 25.82 to 43.99.
 - **HDPE pipes weigh 960 kg/m³** (black PE100 / PE4710: ASTM D3350
   density cell 4 with carbon black) instead of the 995 of pyOTEC. Low-cost
   pipe CAPEX falls 3.5 %; a 100 MW plant at 27 / 5 °C, 20 km offshore,

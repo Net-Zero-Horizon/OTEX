@@ -625,6 +625,63 @@ class TestLcoeNpv:
             lcoe_npv(plant, self._make_inputs(), p_by_year, [2021])
 
 
+class TestWaterCredit:
+    """Fresh water of the open and hybrid cycles lowers the LCOE by its value."""
+
+    def test_npv_and_crf_credit_the_same_water(self):
+        from otex.config import Economics
+        from otex.economics.costs import lcoe_crf, lcoe_npv
+        from otex.economics.degradation import DegradationConfig, OpexEscalationConfig
+        econ = Economics()
+        inputs = {'lifetime': econ.lifetime_years, 'discount_rate': econ.discount_rate, 'crf': econ.crf,
+                  'availability_factor': 0.9, 'water_price': 0.5,
+                  'degradation_config': DegradationConfig(model='constant', rate=0.0),
+                  'opex_escalation_config': OpexEscalationConfig(model='flat')}
+        plant = {'CAPEX': np.array([1e8]), 'OPEX': np.array([1e6])}
+        p_net, water = np.array([[-10000.0]]), np.array([[300.0]])
+        energy = 10000.0 * 0.9 * 8760
+        credit = 0.5 * 300.0 / 1000.0 * 3600 * 8760 * 0.9 * 100 / energy
+        dry = lcoe_npv(plant, inputs, p_net, [2021])
+        assert dry - lcoe_npv(plant, inputs, p_net, [2021], water) == pytest.approx(credit)
+        assert lcoe_crf(plant, inputs, p_net) - lcoe_crf(plant, inputs, p_net, water) == pytest.approx(credit)
+        assert lcoe_crf(plant, inputs, p_net, water) == pytest.approx(dry - credit)
+
+
+class TestOnshoreCosts:
+    """Building, deployment, grid connection and intake works of a coastal plant."""
+
+    @staticmethod
+    def _costs(installation_type, cost_level='low_cost'):
+        from otex.economics.costs import capex_opex_lcoe
+        from otex.plant.sizing import otec_sizing
+        inputs = parameters_and_constants(p_gross=-20000, installation_type=installation_type)
+        inputs['dist_shore'] = np.array([2.0])
+        plant = otec_sizing(np.array([27.0]), np.array([5.0]), 3.0, 3.0, inputs, cost_level)
+        return inputs, plant, capex_opex_lcoe(plant, inputs, cost_level)[0]
+
+    def test_onshore_terms(self):
+        inputs, plant, onshore = self._costs('onshore')
+        _, _, offshore = self._costs('offshore')
+        s = LOW_COST
+        assert onshore['mooring_CAPEX'] == 0.0 and offshore['intake_CAPEX'] == 0.0
+        assert onshore['platform_CAPEX'] == pytest.approx(
+            s.onshore_structure_fraction * (offshore['platform_CAPEX'] + offshore['mooring_CAPEX']))
+        assert onshore['deploy_CAPEX'] == pytest.approx(s.onshore_deploy_fraction * offshore['deploy_CAPEX'])
+        p_net = -plant['p_net_nom'][0]
+        assert onshore['cable_CAPEX'] == pytest.approx(s.grid_coeff * (s.grid_ref_power / p_net) ** s.grid_exp * p_net)
+        flow_CW = plant['m_CW_nom'][0] / inputs['rho_CW']
+        flow_WW = plant['m_WW_nom'][0] / inputs['rho_WW']
+        intake = (s.intake_cw_coeff * (flow_CW / s.intake_cw_ref_flow) ** s.intake_exp
+                  + s.intake_ww_coeff * (flow_WW / s.intake_ww_ref_flow) ** s.intake_exp)
+        assert onshore['intake_CAPEX'] == pytest.approx(intake)
+
+    def test_grid_connection_matches_eia(self):
+        """152 USD 2021/kW at 50 MW and 41 USD 2023/kW at 650 MW (EIA cases 11 and 1)."""
+        s = LOW_COST
+        assert s.grid_coeff / 0.889 == pytest.approx(170.6, rel=0.01)
+        assert s.grid_coeff * (s.grid_ref_power / 650000.0) ** s.grid_exp / 0.889 == pytest.approx(40.4, rel=0.03)
+
+
 class TestLcoeTimeSeriesDeprecation:
     """lcoe_time_series warns only when called without a timestamp."""
 

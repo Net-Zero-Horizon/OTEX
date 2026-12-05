@@ -47,6 +47,10 @@ class HeatTransfer:
     # Overall heat transfer coefficients
     U_evap: float = 4.5                 # kW/m²K - Evaporator
     U_cond: float = 3.5                 # kW/m²K - Condenser
+    # Steam surface condenser of the open and hybrid cycles: 1.44 kW/m²K for
+    # Toshiba's tube-and-shell design, 2.2 for the compact-channel unit
+    # tested at NELHA (Vega 2023, App. 6 section 6).
+    U_steam_cond: float = 2.0
 
     # Pinch point temperature differences
     T_pinch_evap: float = 1.0           # °C - Evaporator pinch point
@@ -158,6 +162,11 @@ class Economics:
     cost_level: Union[Literal['low_cost', 'high_cost'], CostScheme] = 'low_cost'
 
     threshold_AC_DC: float = 50.0       # km - Export cable is AC up to here, DC beyond
+
+    # Value of the fresh water of the open and hybrid cycles [USD/m³],
+    # credited in the LCOE: the rate of the largest reverse-osmosis plants;
+    # 1.5 for plants of 2000-6000 m³/day (Vega 2023, App. 6 section 9).
+    water_price: float = 0.5
 
     # NPV LCOE: power degradation (default 0.5 %/yr) and OPEX escalation
     # (default flat).
@@ -449,6 +458,7 @@ class OTEXConfig:
             # Heat transfer
             'U_evap': self.heat_transfer.U_evap,
             'U_cond': self.heat_transfer.U_cond,
+            'U_steam_cond': self.heat_transfer.U_steam_cond,
             'K_L': self.heat_transfer.K_L,
 
             # Pipes
@@ -480,6 +490,7 @@ class OTEXConfig:
             'crf': self.economics.crf,
             'availability_factor': self.economics.availability,
             'threshold_AC_DC': self.economics.threshold_AC_DC,
+            'water_price': self.economics.water_price,
             'cost_level': self.economics.cost_level,
 
             # Degradation and OPEX escalation models of lcoe_npv

@@ -170,14 +170,14 @@ class TestOnshore:
             pipe_lengths(inputs)
 
     def test_farther_sites_need_more_pipe_and_pumping(self):
-        _, offshore, lcoe_offshore = self._plant('offshore', [1.0, 3.0, 10.0])
-        _, onshore, lcoe_onshore = self._plant('onshore', [1.0, 3.0, 10.0])
+        _, offshore, lcoe_offshore = self._plant('offshore', [0.5, 3.0, 10.0])
+        _, onshore, lcoe_onshore = self._plant('onshore', [0.5, 3.0, 10.0])
         mass = np.ravel(onshore['m_pipes_CW'])
         pumping = np.ravel(onshore['p_pump_CW_nom'])
         assert np.all(np.diff(mass) > 0) and np.all(mass > np.ravel(offshore['m_pipes_CW']))
         assert np.all(np.diff(pumping) >= 0)
         assert np.all(np.diff(lcoe_onshore) > 0)
-        # Next to a steep coast the platform costs more than the pipe.
+        # Next to a steep coast the platform costs more than the pipe and the intake works.
         assert lcoe_onshore[0] < lcoe_offshore[0]
         assert lcoe_onshore[-1] > lcoe_offshore[-1]
 

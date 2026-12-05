@@ -8,6 +8,8 @@ from typing import List, Literal, Tuple, Optional
 import numpy as np
 from scipy import stats
 
+from ..core.cycles import RankineHybridCycle
+
 
 @dataclass
 class UncertainParameter:
@@ -87,11 +89,13 @@ class UncertainParameter:
             raise ValueError(f"Unknown distribution: {self.distribution}")
 
 
-def get_default_parameters(cycle_type: str = 'rankine_closed') -> List[UncertainParameter]:
+def get_default_parameters(cycle_type: str = 'rankine_closed',
+                           installation_type: str = 'offshore') -> List[UncertainParameter]:
     """
     Default uncertain parameters: efficiencies, heat-exchanger U and seawater
-    loss, cost factors, discount rate, and for the flash cycles
-    ('rankine_open', 'rankine_hybrid') the vacuum-system power.
+    loss, cost factors and discount rate. The flash cycles ('rankine_open',
+    'rankine_hybrid') add the vacuum-system power, the steam-condenser U and
+    the price of their fresh water; onshore plants the intake works.
 
     The heat-exchanger and vacuum ranges span the measurements in
     docs/validation.md, with OTEX's default as the mode.
@@ -186,14 +190,57 @@ def get_default_parameters(cycle_type: str = 'rankine_closed') -> List[Uncertain
             category='economic'
         ),
     ]
-    if cycle_type in ('rankine_open', 'rankine_hybrid'):
-        # Up to the 17 % the NELHA plant drew with direct-contact condensation.
+    # Vacuum system up to the 17 % of the gross power the NELHA plant drew with
+    # direct-contact condensation, 3.4 times OTEX's default; the hybrid's per
+    # kg/s of warm water over the same span.
+    if cycle_type == 'rankine_open':
         parameters.append(UncertainParameter(
             name='vacuum_pump_factor',
             nominal=0.05,
             distribution='triangular',
             bounds=(0.035, 0.17),
             category='thermodynamic'
+        ))
+    if cycle_type == 'rankine_hybrid':
+        per_flow = RankineHybridCycle.vacuum_power_per_flow
+        parameters.append(UncertainParameter(
+            name='vacuum_power_per_flow',
+            nominal=per_flow,
+            distribution='triangular',
+            bounds=(0.7*per_flow, 3.4*per_flow),
+            category='thermodynamic'
+        ))
+    if cycle_type in ('rankine_open', 'rankine_hybrid'):
+        # Steam surface condensers of Vega (2023, App. 6 section 6); reverse
+        # osmosis at 0.5 USD/m3 for the largest plants to 1.5 for 2000-6000
+        # m3/day (Vega 2023).
+        parameters.append(UncertainParameter(
+            name='U_steam_cond',
+            nominal=2.0,
+            distribution='triangular',
+            bounds=(1.4, 2.2),
+            category='thermodynamic'
+        ))
+        parameters.append(UncertainParameter(
+            name='water_price',
+            nominal=0.5,
+            distribution='uniform',
+            bounds=(0.5, 1.5),
+            category='economic'
+        ))
+    if installation_type == 'onshore':
+        # A building of 0.05-0.2 of the floating platform. The intake works
+        # from a cliff site without Kumejima's reef crossing and pipe
+        # protection (a quarter of its cold-water intake works) upward.
+        for parameter in parameters:
+            if parameter.name == 'capex_structure_factor':
+                parameter.bounds = (0.5, 2.0)
+        parameters.append(UncertainParameter(
+            name='capex_intake_factor',
+            nominal=1.0,
+            distribution='uniform',
+            bounds=(0.25, 1.5),
+            category='economic'
         ))
     return parameters
 

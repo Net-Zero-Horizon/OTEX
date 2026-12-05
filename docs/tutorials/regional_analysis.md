@@ -244,7 +244,8 @@ plt.show()
 | p_net_nom | Nominal net power | MW | ✓ | ✓ |
 | AEP | Lifetime-average annual energy | MWh | ✓ | ✓ |
 | CAPEX | Capital expenditure | $M | ✓ | ✓ |
-| LCOE | Levelized cost of energy | ct/kWh | ✓ | ✓ |
+| LCOE | Levelized cost of energy, less the value of the fresh water of the open and hybrid cycles | ct/kWh | ✓ | ✓ |
+| `water_m3_day` | Mean fresh water, open and hybrid cycles only | m³/day | ✓ | ✓ |
 | `LCOE_legacy` | Legacy single-rate CRF LCOE for comparison | ct/kWh | — | ✓ |
 | `AEP_min` | Minimum yearly AEP across the run window | MWh | — | ✓ |
 | `AEP_p50` | Median yearly AEP | MWh | — | ✓ |

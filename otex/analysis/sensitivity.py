@@ -175,7 +175,7 @@ class SobolAnalysis:
         self.T_CW = T_CW
         self.n_samples = n_samples
         self.calc_second_order = calc_second_order
-        self.config = config or UncertaintyConfig(parameters=get_default_parameters(cycle_type))
+        self.config = config or UncertaintyConfig(parameters=get_default_parameters(cycle_type, installation_type))
         self.p_gross = p_gross
         self.cost_level = cost_level
         self.cycle_type = cycle_type
@@ -297,7 +297,7 @@ class TornadoAnalysis:
         self.T_WW = T_WW
         self.T_CW = T_CW
         self.variation_pct = variation_pct
-        self.config = config or UncertaintyConfig(parameters=get_default_parameters(cycle_type))
+        self.config = config or UncertaintyConfig(parameters=get_default_parameters(cycle_type, installation_type))
         self.p_gross = p_gross
         self.cost_level = cost_level
 

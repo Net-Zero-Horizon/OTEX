@@ -585,22 +585,25 @@ class TestOffDesignRegulation:
         _, _, running = self._operate(cycle_type, np.tile(self.T_WW_DESIGN, (4, 1)), T_CW)
         assert np.all(op['LCOE'] > running['LCOE'])
 
-    def test_hybrid_runs_its_flash_stage_off_design(self):
-        """The hybrid's closed loop runs as the closed cycle's; its flash stage
-        adds its turbine and vacuum system, and passes at most its design steam."""
-        from otex.core.cycles import RankineHybridCycle
+    def test_hybrid_runs_its_desalination_stage_off_design(self):
+        """The hybrid's closed loop runs as the closed cycle's; its desalination
+        stage takes the heat the loop leaves in the warm water, gives it to the
+        cold water, makes fresh water and runs the vacuum system."""
+        from otex.plant.flash import vacuum_power
         T_WW, T_CW = self._random_year()
         inputs, plant, hybrid = self._operate('rankine_hybrid', T_WW, T_CW)
         _, _, closed = self._operate('rankine_closed', T_WW, T_CW)
         np.testing.assert_allclose(hybrid['p_gross'], closed['p_gross'], rtol=1e-12)
-        assert np.all(hybrid['p_flash'] < 0)
-        assert np.all(hybrid['m_steam'] <= plant['m_steam_nom'] * (1 + 1e-12))
-        assert np.all(hybrid['p_net'] < closed['p_net'])
+        np.testing.assert_allclose(hybrid['m_WW'], closed['m_WW'], rtol=1e-12)
+        assert np.all(hybrid['p_net'] > closed['p_net'])
+        assert np.all(hybrid['m_water'] > 0)
+        cp = inputs['cp_water']
+        np.testing.assert_allclose(hybrid['Q_flash'], hybrid['m_WW'] * cp * (closed['T_WW_out'] - hybrid['T_WW_out']), rtol=1e-9)
+        np.testing.assert_allclose(hybrid['Q_flash'], hybrid['m_CW'] * cp * (hybrid['T_CW_out'] - closed['T_CW_out']), rtol=1e-9)
         pumps = hybrid['p_pump_NH3'] + hybrid['p_pump_WW'] + hybrid['p_pump_CW']
-        np.testing.assert_allclose(hybrid['p_pump_total'] - pumps,
-                                   -RankineHybridCycle.vacuum_pump_factor * hybrid['p_flash'], rtol=1e-12)
+        np.testing.assert_allclose(hybrid['p_pump_total'] - pumps, vacuum_power(hybrid['m_WW'], inputs), rtol=1e-12)
         turbines = inputs['eff_turb_el'] * inputs['eff_turb_mech']
-        expected = ((hybrid['p_gross'] + hybrid['p_flash']) * turbines + hybrid['p_pump_total']) * inputs['eff_trans']
+        expected = (hybrid['p_gross'] * turbines + hybrid['p_pump_total']) * inputs['eff_trans']
         np.testing.assert_allclose(hybrid['p_net'], expected, rtol=1e-12)
 
     def test_pressure_regulation_follows_the_working_fluid(self):

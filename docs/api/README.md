@@ -102,8 +102,13 @@ Thermodynamic cycles and working fluids.
 
 Available cycles:
 - `RankineClosedCycle` - Closed-loop Rankine with organic fluid
-- `RankineOpenCycle` - Flash evaporation of seawater
-- `RankineHybridCycle` - Closed cycle, then a flash stage on the seawater it leaves (`otex.plant.flash`)
+- `RankineOpenCycle` - Flash evaporation of seawater; the condensate is fresh water
+- `RankineHybridCycle` - Closed cycle, then a flash desalination stage without
+  turbine on the seawater it leaves (`otex.plant.flash`)
+
+The open and hybrid plants report their fresh water, `m_water_nom` at design
+and `m_water` in operation [kg/s]; the LCOE credits it at
+`Economics.water_price` [USD/m³].
 - `KalinaCycle` - Ammonia-water mixture (separator, regenerator, absorber)
 - `UeharaCycle` - Kalina loop with vapour extracted between two turbine
   stages into a feed heater

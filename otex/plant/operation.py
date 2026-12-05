@@ -13,7 +13,8 @@ Hourly operation of sized OTEC plants under varying seawater temperatures.
 """
 
 import numpy as np
-from .utils import enthalpies_entropies, working_fluid_pump_power, vacuum_pump_power, pipe_inputs, _mixture_cycle
+from .utils import (enthalpies_entropies, working_fluid_pump_power, vacuum_pump_power, pipe_inputs,
+                    exchanger_inputs, _mixture_cycle)
 from ..economics.costs import lcoe_time_series
 from .components import pressure_regulation, mixture_state_regulation, heat_exchanger_regulation
 from .pipes import density_head, pipe_lengths, seawater_pipes_operation
@@ -30,7 +31,9 @@ def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=N
     through the design heat exchangers (:func:`heat_exchanger_regulation`).
     Hours in which the plant cannot deliver net power count as zero output
     (the plant is stopped); NaN marks hours without seawater data. The LCOE
-    is the NPV over the years of ``timestamp`` (:func:`lcoe_time_series`).
+    is the NPV over the years of ``timestamp`` (:func:`lcoe_time_series`),
+    with the fresh water of the open and hybrid cycles (``m_water`` [kg/s])
+    credited at ``inputs['water_price']``.
     """
     # Suffix _ts: time series, as opposed to the design values of sizing.
 
@@ -47,19 +50,18 @@ def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=N
         T_evap_ts,T_cond_ts = states['T_evap'],states['T_cond']
 
     flows = heat_exchanger_regulation(evap_profile,cond_profile,enthalpies_ts,
-                                      T_WW_profiles,T_CW_profiles,inputs,otec_plant_nom)
+                                      T_WW_profiles,T_CW_profiles,exchanger_inputs(inputs),otec_plant_nom)
     m_NH3_ts,m_WW_ts,m_CW_ts = flows['m_NH3'],flows['m_WW'],flows['m_CW']
 
     p_pump_NH3_ts = working_fluid_pump_power(m_NH3_ts,enthalpies_ts)/inputs['eff_pump_NH3_mech']
     p_gross_ts = m_NH3_ts*(enthalpies_ts['h_4']-enthalpies_ts['h_3'])
 
-    # Rankine hybrid: the seawater leaving the closed loop runs the flash stage.
+    # Rankine hybrid: the seawater leaving the closed loop runs the desalination stage.
     T_WW_out_ts,T_CW_out_ts = flows['T_WW_out'],flows['T_CW_out']
     flash = None
-    if 'A_flash' in otec_plant_nom:
+    if 'UA_flash' in otec_plant_nom:
         flash = flash_stage_operation(otec_plant_nom,T_WW_out_ts,T_CW_out_ts,m_WW_ts,m_CW_ts,inputs)
         T_WW_out_ts,T_CW_out_ts = flash['T_WW_out'],flash['T_CW_out']
-    p_flash_ts = flash['p_flash'] if flash else 0.0
 
     length_WW,length_CW = pipe_lengths(inputs)
     piping = pipe_inputs(inputs)
@@ -74,9 +76,9 @@ def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=N
                                                          otec_plant_nom['A_pipes_CW'],otec_plant_nom['d_pipes_CW'],
                                                          otec_plant_nom['m_CW_nom'],piping,head_CW_ts)
 
-    p_vacuum_ts = vacuum_pump_power(p_flash_ts if flash else p_gross_ts,enthalpies_ts,inputs)
+    p_vacuum_ts = vacuum_pump_power(p_gross_ts,enthalpies_ts,inputs) + (flash['p_vacuum'] if flash else 0.0)
     p_pump_total_ts = p_pump_NH3_ts + p_pump_WW_ts + p_pump_CW_ts + p_vacuum_ts
-    p_net_ts = ((p_gross_ts+p_flash_ts)*inputs['eff_turb_el']*inputs['eff_turb_mech'] + p_pump_total_ts)*inputs['eff_trans']
+    p_net_ts = (p_gross_ts*inputs['eff_turb_el']*inputs['eff_turb_mech'] + p_pump_total_ts)*inputs['eff_trans']
 
     # A plant that cannot deliver net power in an hour stops: zero output and
     # flows, so the mean behind the LCOE counts the hour instead of skipping it.
@@ -90,12 +92,18 @@ def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=N
     Q_evap_ts,Q_cond_ts = stop(flows['Q_evap']),stop(flows['Q_cond'])
     T_WW_out_ts = np.where(stopped,T_WW_profiles,T_WW_out_ts)
     T_CW_out_ts = np.where(stopped,T_CW_profiles,T_CW_out_ts)
-    Q_warm_ts = Q_evap_ts + (stop(flash['Q_flash']) if flash else 0.0)
 
     with np.errstate(divide='ignore',invalid='ignore'):
-        eff_net_ts = np.where(stopped,np.nan,-p_net_ts/Q_warm_ts)
+        eff_net_ts = np.where(stopped,np.nan,-p_net_ts/Q_evap_ts)
 
-    LCOE_ts = lcoe_time_series(otec_plant_nom,inputs,p_net_ts,timestamp)
+    # Fresh water: the open cycle's condensate, the hybrid's desalination stage.
+    m_water_ts = None
+    if flash:
+        m_water_ts = stop(flash['m_water'])
+    elif enthalpies_ts.get('cycle_type') == 'rankine_open':
+        m_water_ts = m_NH3_ts
+
+    LCOE_ts = lcoe_time_series(otec_plant_nom,inputs,p_net_ts,timestamp,m_water_ts)
     
     otec_plant_ts = {
         'm_NH3': m_NH3_ts,
@@ -121,10 +129,11 @@ def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=N
         
         'LCOE' : LCOE_ts
         }
+    if m_water_ts is not None:
+        otec_plant_ts['m_water'] = m_water_ts
     if flash:
-        # Flash stage of the hybrid: turbine power, steam flow and duties.
-        for key in ('p_flash','m_steam','Q_flash','Q_flash_cond'):
-            otec_plant_ts[key] = stop(flash[key])
+        otec_plant_ts['T_flash'] = np.where(stopped,np.nan,flash['T_flash'])
+        otec_plant_ts['Q_flash'] = stop(flash['Q_flash'])
 
     return otec_plant_ts
         

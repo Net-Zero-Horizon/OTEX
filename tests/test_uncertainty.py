@@ -186,10 +186,22 @@ class TestDefaultParameters:
             assert exp in names, f"Missing parameter: {exp}"
 
     def test_vacuum_only_for_flash_cycles(self):
-        """The vacuum system is uncertain only where there is one."""
-        assert 'vacuum_pump_factor' not in [p.name for p in get_default_parameters()]
+        """The vacuum system, steam condenser and water price are uncertain only where there are some."""
+        closed = [p.name for p in get_default_parameters()]
+        for name in ('vacuum_pump_factor', 'vacuum_power_per_flow', 'U_steam_cond', 'water_price'):
+            assert name not in closed
+        assert 'vacuum_pump_factor' in [p.name for p in get_default_parameters('rankine_open')]
+        assert 'vacuum_power_per_flow' in [p.name for p in get_default_parameters('rankine_hybrid')]
         for cycle in ('rankine_open', 'rankine_hybrid'):
-            assert 'vacuum_pump_factor' in [p.name for p in get_default_parameters(cycle)]
+            names = [p.name for p in get_default_parameters(cycle)]
+            assert 'U_steam_cond' in names and 'water_price' in names
+
+    def test_intake_works_only_onshore(self):
+        assert 'capex_intake_factor' not in [p.name for p in get_default_parameters()]
+        onshore = {p.name: p for p in get_default_parameters('rankine_closed', 'onshore')}
+        assert 'capex_intake_factor' in onshore
+        assert onshore['capex_structure_factor'].bounds == (0.5, 2.0)
+        assert {p.name: p for p in get_default_parameters()}['capex_structure_factor'].bounds == (0.8, 1.5)
 
     def test_default_parameters_categories(self):
         """Every default parameter has a known category."""

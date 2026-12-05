@@ -86,18 +86,30 @@ def nelha_open_cycle():
 
 def saga_separator():
     """Saga 30 kW Uehara plant, Ikegami, Yasunaga & Harada (2006), Bull. Soc.
-    Sea Water Sci. Jpn 60, 32-38: basic solution of 0.95 NH3 separated at the
-    first-turbine inlet state 27.2 degC, 891.9 kPa (p. 36); vapour over basic
-    flow 0.573 (Table 4, flowmeters to 1 % and 0.1 %); lean liquid about 0.86
-    NH3 (Fig. 7, liquid density to 1 kg/m3). Temperatures +-0.1 degC."""
+    Sea Water Sci. Jpn 60, 32-38: basic solution of 0.95 NH3 at 2.07 kg/s
+    takes 1684 kW in the evaporator (pp. 36-37), entering at 17.3 degC and
+    leaving to the separator at about 906 kPa (Figs. 9-10, read to +-0.3 K).
+    Vapour over basic flow 0.573 (Table 4, flowmeters to 1 % and 0.1 %);
+    lean liquid about 0.86 NH3 (Fig. 7, liquid density to 1 kg/m3). The
+    duty rests on a 2.1 K warm-water drop measured to +-0.1 K per sensor:
+    +-7 %. The 27.2 degC and 891.9 kPa of p. 36 are the first-turbine inlet."""
     mixture = AmmoniaWaterMixture()
-    fraction, x_lean, y_rich = mixture.flash(27.2, 8.919, 0.95)
-    spread = abs(mixture.flash(27.3, 8.919, 0.95)[0] - fraction)
-    from_compositions = (0.95 - 0.86) / (y_rich - 0.86)
+    z, p_separator = 0.95, 9.06
+    h_in = mixture.enthalpy_liquid(17.3, 9.4, z)
+
+    def separator(duty_share):
+        return mixture.state_at_enthalpy(p_separator, z, h_in + duty_share * 1684.0 / 2.07)
+
+    state = separator(1.0)
+    fraction = state['vapor_fraction']
+    spread = (separator(1.07)['vapor_fraction'] - separator(0.93)['vapor_fraction']) / 2
+    _, x_lean, y_rich = mixture.flash(state['T'], p_separator, z)
+    from_compositions = (z - 0.86) / (y_rich - 0.86)
     print('Saga 30 kW Uehara: vapour fraction at the separator')
     print('  measured, flows        0.573 +- 0.01')
     print(f'  measured, compositions {from_compositions:.3f}   (lean liquid 0.86, vapour {y_rich:.4f})')
-    print(f'  OTEX, equilibrium      {fraction:.3f} +- {spread:.3f}   (lean liquid {x_lean:.3f})')
+    print(f'  OTEX, equilibrium      {fraction:.3f} +- {spread:.3f}   '
+          f'(at {state["T"]:.1f} degC from the evaporator duty, lean liquid {x_lean:.3f})')
 
 
 def main():

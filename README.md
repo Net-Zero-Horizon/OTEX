@@ -65,8 +65,8 @@ OTEX enables researchers and engineers to:
 | Cycle | Description | Status |
 |-------|-------------|--------|
 | Rankine Closed | Ammonia/organic fluid closed loop | Stable |
-| Rankine Open | Flash evaporation of seawater | Stable |
-| Rankine Hybrid | Closed cycle, then a flash stage on the seawater it leaves | Stable |
+| Rankine Open | Flash evaporation of seawater; the condensate is fresh water | Stable |
+| Rankine Hybrid | Closed cycle, then a flash desalination stage on the seawater it leaves | Stable |
 | Kalina | Ammonia-water mixture boiling and condensing over a temperature glide | Stable |
 | Uehara | Kalina loop with turbine extraction and a feed heater | Stable |
 

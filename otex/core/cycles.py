@@ -1048,17 +1048,16 @@ class UeharaCycle(_AbsorptionCycle):
 
 class RankineHybridCycle(RankineClosedCycle):
     """
-    Closed Rankine cycle followed by a flash-steam stage on the same seawater.
+    Closed Rankine cycle followed by a desalination stage on the same seawater.
 
-    The closed loop is that of :class:`RankineClosedCycle` at the main-turbine
-    power; its methods describe that loop. The seawater leaving it runs an
-    open cycle (:class:`RankineOpenCycle` states) with a second turbine,
-    sized and operated by :mod:`otex.plant.flash`. Its vacuum system draws
-    ``inputs['vacuum_pump_factor']`` of the flash-turbine power.
+    The closed loop is that of :class:`RankineClosedCycle`; its methods
+    describe that loop. The seawater leaving it flashes and condenses as
+    fresh water without a turbine (:mod:`otex.plant.flash`).
     """
 
-    # Vacuum-system power over flash-turbine power, as in the open cycle.
-    vacuum_pump_factor = RankineOpenCycle.vacuum_pump_factor
+    # Vacuum-system power per kg/s of flashed warm water [kW]: 80 kW of
+    # centrifugal vacuum pumps for 6156 kg/s (Vega 2023, App. 6 section 7).
+    vacuum_power_per_flow = 80.0/6156.0
 
     def __init__(self, working_fluid):
         ThermodynamicCycle.__init__(self, 'Rankine Hybrid (Open-Closed)', working_fluid)

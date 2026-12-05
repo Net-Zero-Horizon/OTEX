@@ -6,6 +6,7 @@ import pytest
 
 from otex.core.cycles import RankineOpenCycle
 from otex.core.fluids import water_saturation_temperature
+from otex.core.mixtures import AmmoniaWaterMixture
 from otex.plant.pipes import G, density_head, seawater_density
 
 
@@ -32,3 +33,16 @@ def test_nelha_flash_and_expansion():
     m_warm = 8419 * 6.309e-5 * seawater_density(26.33)
     steam = m_warm * 4.0 * (26.33 - 22.48) / np.ravel(states['h_3'] - states['h_1'])[0]
     assert steam == pytest.approx(3.41, rel=0.016)
+
+
+def test_saga_separator_at_the_evaporator_duty():
+    """Saga 30 kW Uehara plant (Ikegami et al. 2006): 0.95 NH3 at 2.07 kg/s
+    takes 1684 kW (+-7 %) from 17.3 degC to the separator at 906 kPa. The
+    vapour fraction from the lean-liquid composition (0.644) lies within the
+    equilibrium band; the flowmeters (0.573) fall below it."""
+    mixture = AmmoniaWaterMixture()
+    h_in = mixture.enthalpy_liquid(17.3, 9.4, 0.95)
+    fractions = [mixture.state_at_enthalpy(9.06, 0.95, h_in + share * 1684.0 / 2.07)['vapor_fraction']
+                 for share in (0.93, 1.07)]
+    assert fractions[0] < 0.644 < fractions[1]
+    assert 0.573 + 0.01 < fractions[0]

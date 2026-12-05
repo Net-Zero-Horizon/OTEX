@@ -119,13 +119,12 @@ def mixture_cycle_type(cycle):
 
 # Power drawn by the vacuum system that removes the non-condensable gases the
 # seawater releases when it flashes, as a fraction of the steam-turbine power.
-_VACUUM_FACTOR = {'rankine_open': RankineOpenCycle.vacuum_pump_factor,
-                  'rankine_hybrid': RankineHybridCycle.vacuum_pump_factor}
+# The hybrid's desalination stage has no turbine (otex.plant.flash).
+_VACUUM_FACTOR = {'rankine_open': RankineOpenCycle.vacuum_pump_factor}
 
 def vacuum_pump_power(p_steam,enthalpies,inputs):
-    """Vacuum-system power [kW, positive] for a steam-turbine output ``p_steam``
-    [kW, negative]: the open cycle's turbine or the hybrid's flash turbine.
-    Zero for the cycles without steam."""
+    """Vacuum-system power [kW, positive] of the open cycle for a steam-turbine
+    output ``p_steam`` [kW, negative]; zero for the other cycles."""
     cycle_type = enthalpies.get('cycle_type')
     if cycle_type not in _VACUUM_FACTOR:
         return 0.0*p_steam
@@ -136,6 +135,13 @@ def pipe_inputs(inputs):
     exchangers in series, the closed loop's and the flash stage's: twice ``K_L``."""
     if isinstance(inputs.get('thermodynamic_cycle'), RankineHybridCycle):
         return {**inputs,'K_L':2.0*inputs['K_L']}
+    return inputs
+
+def exchanger_inputs(inputs):
+    """``inputs`` for the evaporator and condenser: the open cycle condenses
+    steam, with ``U_steam_cond`` instead of the working-fluid ``U_cond``."""
+    if _open_cycle(inputs):
+        return {**inputs,'U_cond':inputs['U_steam_cond']}
     return inputs
 
 def mixture_design(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs):
@@ -268,6 +274,8 @@ def enthalpies_entropies(p_evap,p_cond,inputs,T_evap=None,T_cond=None):
             'h_3': states['h_3'],
             'h_4': states['h_4'],
             'h_cond_out': states['h_cond_out'],
+            'x_4': states['x_4'],
+            'T_cond': np.asarray(T_cond,dtype=float),
             'cycle_type': 'rankine_open',
         }
 

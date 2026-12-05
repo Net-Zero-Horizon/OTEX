@@ -550,43 +550,75 @@ class TestHybridCycle:
         plant = otec_sizing(np.array([28.0, 25.0]), np.array([5.0, 6.0]), 3.0, 3.0, inputs, 'low_cost')
         return inputs, plant
 
-    def test_flash_stage_balances(self):
-        """The steam takes its heat from the warm water and gives it to the cold
-        water; what it does not turn into work leaves as condensate."""
+    def test_flash_stage_uses_the_temperature_difference_left(self):
+        """The steam forms and condenses at one temperature, a pinch from each
+        seawater outlet, and carries the heat the warm water gives up."""
         inputs, plant = self._flash_plant()
         cp = inputs['cp_water']
-        T_WW_out = plant['T_flash_nom'] + inputs['T_pinch_WW']
-        np.testing.assert_allclose(plant['Q_flash_nom'],
-                                   plant['m_WW_nom'] * cp * (np.array([25.0, 22.0]) - T_WW_out), rtol=1e-12)
-        T_CW_out = plant['T_flash_cond_nom'] - inputs['T_pinch_CW']
-        np.testing.assert_allclose(-plant['Q_flash_cond_nom'],
-                                   plant['m_CW_nom'] * cp * (T_CW_out - np.array([8.0, 9.0])), rtol=1e-9)
-        # Condensate at T_cond, formed from liquid at T_flash (h = 4.18 T).
-        condensate = plant['m_steam_nom'] * 4.18 * (plant['T_flash_cond_nom'] - plant['T_flash_nom'])
-        residual = plant['Q_flash_nom'] + plant['Q_flash_cond_nom'] + plant['p_flash_nom'] - condensate
-        np.testing.assert_allclose(residual, 0.0, atol=1e-9 * np.max(plant['Q_flash_nom']))
-
-    def test_flash_stage_gives_the_most_power(self):
-        """Cooling the warm water more or less in the flash stage gives its turbine less power."""
-        from otex.plant import flash
-        inputs, plant = self._flash_plant()
         T_WW_in, T_CW_in = np.array([25.0, 22.0]), np.array([8.0, 9.0])
-        cooling = T_WW_in - plant['T_flash_nom'] - inputs['T_pinch_WW']
+        T_sat = plant['T_flash_nom']
+        T_WW_out = T_sat + inputs['T_pinch_WW']
+        T_CW_out = T_sat - inputs['T_pinch_CW']
+        np.testing.assert_allclose(plant['Q_flash_nom'], plant['m_WW_nom'] * cp * (T_WW_in - T_WW_out), rtol=1e-12)
+        np.testing.assert_allclose(plant['Q_flash_nom'], plant['m_CW_nom'] * cp * (T_CW_out - T_CW_in), rtol=1e-12)
+        CP = pytest.importorskip('CoolProp.CoolProp')
+        latent = np.array([CP.PropsSI('H', 'T', T + 273.15, 'Q', 1, 'Water') - CP.PropsSI('H', 'T', T + 273.15, 'Q', 0, 'Water')
+                           for T in T_sat]) / 1000.0
+        # The open cycle's linear fit of the latent heat.
+        np.testing.assert_allclose(plant['m_water_nom'] * latent, plant['Q_flash_nom'], rtol=1e-3)
+        # Condenser area from the log-mean temperature difference.
+        lmtd = (T_CW_out - T_CW_in) / np.log((T_sat - T_CW_in) / (T_sat - T_CW_out))
+        np.testing.assert_allclose(plant['A_flash_cond'] * inputs['U_steam_cond'] * lmtd, plant['Q_flash_nom'], rtol=1e-9)
 
-        def power(c):
-            steam, _, _, states = flash._stage(c, T_WW_in, T_CW_in, plant['m_WW_nom'], plant['m_CW_nom'], inputs)
-            return steam * (states['h_3'] - states['h_4'])
-
-        np.testing.assert_allclose(power(cooling), -plant['p_flash_nom'], rtol=1e-12)
-        assert np.all(power(cooling - 0.05) < power(cooling))
-        assert np.all(power(cooling + 0.05) < power(cooling))
+    def test_flash_stage_operation_at_design_gives_the_design(self):
+        from otex.plant.flash import flash_stage_operation
+        inputs, plant = self._flash_plant()
+        T_WW_in, T_CW_in = np.array([[25.0, 22.0]]), np.array([[8.0, 9.0]])
+        op = flash_stage_operation(plant, T_WW_in, T_CW_in, plant['m_WW_nom'][None, :], plant['m_CW_nom'][None, :], inputs)
+        np.testing.assert_allclose(op['T_flash'][0], plant['T_flash_nom'], rtol=1e-12)
+        np.testing.assert_allclose(op['m_water'][0], plant['m_water_nom'], rtol=1e-12)
 
     def test_flash_stage_is_paid_for(self):
-        """The flash turbine, chamber and condenser add to the closed loop's CAPEX."""
+        """The flash chamber and the steam condenser add to the closed loop's
+        CAPEX, the fresh water is credited and the turbine is unchanged."""
         from otex.economics.costs import capex_opex_lcoe
         inputs, plant = self._flash_plant()
         with_flash = capex_opex_lcoe(plant, inputs, 'low_cost')[0]
-        closed_only = {k: v for k, v in plant.items() if k not in ('p_flash_nom', 'A_flash', 'A_flash_cond')}
+        closed_only = {k: v for k, v in plant.items() if k not in ('m_water_nom', 'm_WW_flash_nom', 'A_flash_cond')}
         without = capex_opex_lcoe(closed_only, inputs, 'low_cost')[0]
-        for key in ('turbine_CAPEX', 'evap_CAPEX', 'cond_CAPEX'):
+        for key in ('evap_CAPEX', 'cond_CAPEX'):
             assert np.all(with_flash[key] > without[key]), key
+        np.testing.assert_array_equal(with_flash['turbine_CAPEX'], without['turbine_CAPEX'])
+        m3_per_year = plant['m_water_nom'] / 1000.0 * 3600 * 8760 * inputs['availability_factor']
+        np.testing.assert_allclose(with_flash['water_credit'], inputs['water_price'] * m3_per_year, rtol=1e-12)
+
+
+class TestOpenCycleCosts:
+    """The open cycle's turbine and flash evaporator (Vega 2023, App. 6)."""
+
+    def test_reference_turbine_passes_its_exhaust_steam(self):
+        from otex.core.fluids import water_saturation_temperature, water_vapour_volume
+        from otex.economics.cost_schemes import LOW_COST
+        T_exhaust = water_saturation_temperature(0.0129)
+        assert 26.08 * 0.98 * water_vapour_volume(T_exhaust) == pytest.approx(LOW_COST.steam_turbine_unit_flow, rel=1e-3)
+
+    def test_vapour_volume_matches_iapws95(self):
+        CP = pytest.importorskip('CoolProp.CoolProp')
+        from otex.core.fluids import water_vapour_volume
+        for T in (5.0, 10.0, 20.0, 30.0):
+            v = 1.0 / CP.PropsSI('D', 'T', T + 273.15, 'Q', 1, 'Water')
+            assert water_vapour_volume(T) == pytest.approx(v, rel=2.5e-3)
+
+    def test_turbine_and_evaporator_scale_with_their_flows(self):
+        from otex.config import parameters_and_constants
+        from otex.economics.cost_schemes import LOW_COST
+        from otex.economics.costs import capex_opex_lcoe
+        from otex.plant.sizing import otec_sizing
+        inputs = parameters_and_constants(p_gross=-20000, cycle_type='rankine_open')
+        inputs['dist_shore'] = np.array([20.0])
+        plant = otec_sizing(np.array([27.0]), np.array([5.0]), 3.0, 3.0, inputs, 'low_cost')
+        costs = capex_opex_lcoe(plant, inputs, 'low_cost')[0]
+        assert costs['turbine_CAPEX'] == pytest.approx(
+            LOW_COST.steam_turbine_unit_cost * plant['V_steam_exit_nom'][0] / LOW_COST.steam_turbine_unit_flow)
+        assert costs['evap_CAPEX'] == pytest.approx(LOW_COST.flash_evaporator_coeff * plant['m_WW_nom'][0])
+        assert plant['m_water_nom'][0] == pytest.approx(plant['m_NH3_nom'][0])

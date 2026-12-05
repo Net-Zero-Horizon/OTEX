@@ -249,13 +249,15 @@ Default parameters include:
 - Heat transfer coefficients (U_evap, U_cond) and seawater loss (K_L) of the
   heat exchangers, over the measured range of real units (see
   [Verification and validation](../validation.md))
-- Vacuum-system power, for the open and hybrid cycles
-  (`get_default_parameters('rankine_open')`)
-- CAPEX factors (turbine, HX, pump, structure)
+- Vacuum-system power, steam-condenser U and water price, for the open and
+  hybrid cycles (`get_default_parameters('rankine_open')`)
+- CAPEX factors (turbine, HX, pump, structure), and the intake works of
+  onshore plants (`get_default_parameters(cycle, 'onshore')`)
 - OPEX factor
 - Discount rate
 
-The analyses use the parameters of their `cycle_type` when no `config` is given.
+The analyses use the parameters of their `cycle_type` and `installation_type`
+when no `config` is given.
 
 ### Custom Parameters
 

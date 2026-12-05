@@ -1,157 +1,108 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MPL-2.0
 """
-Flash-steam stage of the Rankine hybrid cycle.
+Desalination stage of the Rankine hybrid cycle.
 
-The seawater leaving the closed loop runs an open cycle in series: the warm
-water from the evaporator flashes under vacuum, the steam expands through a
-second turbine and condenses on a surface cooled by the cold water from the
-closed-loop condenser. Both stages share the seawater flows and pipes, and
-the steam states are those of :class:`~otex.core.cycles.RankineOpenCycle`.
+The seawater leaving the closed loop still differs by some 12-16 K. As in
+the hybrid plant of Vega (2002, Marine Technology Society Journal 36(4),
+pp. 25-35), it runs an open cycle without a turbine: the warm water from the
+evaporator flashes under vacuum and the steam condenses on a surface cooled
+by the cold water from the closed-loop condenser, as fresh water. Both
+stages share the seawater flows and pipes. At the open-cycle turbine cost
+of Vega (2023, Table 19), a turbine on this stage would cost more than its
+power is worth.
 
-At design the flash stage cools the warm water by the amount that gives its
-turbine the most power. Off-design its saturation temperatures follow the
-rule of :mod:`otex.plant.components`, its exchangers keep their design
-areas, and its turbine passes at most its design steam flow.
+Without a turbine the steam condenses at the flash temperature (the
+pressure loss of the vapour path is neglected). At design the stage uses
+the whole temperature difference left, less the pinch of each exchanger.
+Off-design the flash chamber and the condenser settle at the temperature
+at which what one evaporates the other condenses.
 """
 
 import numpy as np
-from ..core.cycles import RankineOpenCycle
-from .components import regulated_saturation
-from .heat_exchangers import Profile, U_FLOW_EXPONENT, area, duty_for_area
+from ..core.cycles import RankineHybridCycle, RankineOpenCycle
+from .heat_exchangers import Profile, U_FLOW_EXPONENT, area
 
 _STEAM = RankineOpenCycle()
-# The design cooling of the warm water is found to this width [K].
-_COOLING_TOLERANCE = 1e-7
-_GOLDEN = (np.sqrt(5.0) - 1.0) / 2.0
 
 
-def _steam_states(T_flash, steam, T_CW_in, m_CW, inputs):
-    """Condensing temperature [°C] and steam states for ``steam`` [kg/s] formed at
-    ``T_flash`` [°C]: the cold water, entering at ``T_CW_in`` with flow ``m_CW``,
-    warms by the heat the steam gives off, and the steam condenses a pinch above it."""
-    cp = inputs['cp_water']
-    T_cond = T_CW_in + inputs['T_pinch_CW']
-    # The condensed heat per kg barely moves with T_cond: this converges in a few steps.
-    for _ in range(50):
-        states = _STEAM.calculate_cycle_states(T_flash, T_cond, None, None, inputs)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            new = T_CW_in + steam*(states['h_4'] - states['h_cond_out'])/(m_CW*cp) + inputs['T_pinch_CW']
-        change = np.nanmax(np.abs(new - T_cond), initial=0.0)
-        T_cond = new
-        if change < 1e-10:
-            break
-    return T_cond, _STEAM.calculate_cycle_states(T_flash, T_cond, None, None, inputs)
+def _latent_heat(T, inputs):
+    """Heat [kJ/kg] that turns liquid at ``T`` [°C] into saturated steam."""
+    states = _STEAM.calculate_cycle_states(T, T, None, None, inputs)
+    return states['h_3'] - states['h_2']
 
 
-def _stage(cooling, T_WW_in, T_CW_in, m_WW, m_CW, inputs):
-    """Steam flow [kg/s], flash and condensing temperatures [°C] and states of a
-    flash stage that cools the warm water by ``cooling`` [K]."""
-    T_flash = T_WW_in - cooling - inputs['T_pinch_WW']
-    latent = _STEAM.calculate_cycle_states(T_flash, T_flash, None, None, inputs)
-    steam = m_WW*inputs['cp_water']*cooling/(latent['h_3'] - latent['h_2'])
-    T_cond, states = _steam_states(T_flash, steam, T_CW_in, m_CW, inputs)
-    return steam, T_flash, T_cond, states
-
-
-def _cooling_for_most_power(T_WW_in, T_CW_in, m_WW, m_CW, inputs):
-    """Warm-water cooling [K] of the flash stage whose turbine gives the most power
-    (golden-section search; the power has one maximum between no cooling and
-    a flash at the condensing temperature)."""
-    def power(cooling):
-        steam, _, _, states = _stage(cooling, T_WW_in, T_CW_in, m_WW, m_CW, inputs)
-        return steam*(states['h_3'] - states['h_4'])
-
-    span = T_WW_in - T_CW_in - inputs['T_pinch_WW'] - inputs['T_pinch_CW']
-    shape = np.broadcast_shapes(np.shape(span), np.shape(m_WW), np.shape(m_CW))
-    lo = np.zeros(shape)
-    hi = np.broadcast_to(np.maximum(span, 0.0), shape).astype(float)
-    while np.nanmax(hi - lo, initial=0.0) > _COOLING_TOLERANCE:
-        left = lo + (1.0 - _GOLDEN)*(hi - lo)
-        right = lo + _GOLDEN*(hi - lo)
-        keep_left = power(left) > power(right)
-        lo, hi = np.where(keep_left, lo, left), np.where(keep_left, right, hi)
-    return (lo + hi)/2.0
-
-
-def _isothermal_area(T_wf, Q, T_sw_in, dT_sw, U, side, shape):
-    profile = Profile.isothermal(np.broadcast_to(T_wf, shape))
-    with np.errstate(divide='ignore', invalid='ignore'):
-        A = area(profile.q, profile.T, Q, T_sw_in, dT_sw, U, side)
-    return np.where(Q > 0.0, A, np.where(np.isnan(Q), np.nan, 0.0))
+def vacuum_power(m_WW, inputs):
+    """Vacuum-system power [kW] for the gases of ``m_WW`` [kg/s] of flashed warm water."""
+    return inputs.get('vacuum_power_per_flow', RankineHybridCycle.vacuum_power_per_flow)*m_WW
 
 
 def flash_stage_design(T_WW_in, T_CW_in, m_WW, m_CW, inputs):
-    """Design of the flash stage for warm and cold water leaving the closed loop
-    at ``T_WW_in`` and ``T_CW_in`` [°C] with flows ``m_WW`` and ``m_CW`` [kg/s].
+    """Design of the desalination stage for warm and cold water leaving the
+    closed loop at ``T_WW_in`` and ``T_CW_in`` [°C] with flows ``m_WW`` and
+    ``m_CW`` [kg/s].
 
-    Returns the turbine power ``p_flash`` [kW, negative], the steam flow, the
-    flash and condensing temperatures, the duties [kW] and areas [m2] of the
-    flash chamber and the steam condenser (with ``U_evap`` and ``U_cond``),
-    and the seawater outlet temperatures.
+    Returns the fresh water [kg/s], the saturation temperature, the duty
+    [kW], the conductance of the flash chamber ``UA_flash`` [kW/K] (used
+    off-design), the steam-condenser area [m2] with ``U_steam_cond``, the
+    vacuum-system power [kW] and the seawater outlet temperatures.
     """
     cp = inputs['cp_water']
-    cooling = _cooling_for_most_power(T_WW_in, T_CW_in, m_WW, m_CW, inputs)
-    steam, T_flash, T_cond, states = _stage(cooling, T_WW_in, T_CW_in, m_WW, m_CW, inputs)
-    Q_flash = steam*(states['h_3'] - states['h_2'])
-    Q_cond = steam*(states['h_cond_out'] - states['h_4'])
-    warming = -Q_cond/(m_CW*cp)
-    shape = np.shape(steam)
+    ratio = m_WW/m_CW
+    cooling = np.maximum((T_WW_in - T_CW_in - inputs['T_pinch_WW'] - inputs['T_pinch_CW'])/(1.0 + ratio), 0.0)
+    warming = ratio*cooling
+    T_sat = T_WW_in - cooling - inputs['T_pinch_WW']
+    duty = m_WW*cp*cooling
+    water = duty/_latent_heat(T_sat, inputs)
+    shape = np.shape(duty)
+    profile = Profile.isothermal(np.broadcast_to(T_sat, shape))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        A_cond = area(profile.q, profile.T, duty, T_CW_in, warming, inputs['U_steam_cond'], 'cond')
     return {
-        'p_flash': steam*(states['h_4'] - states['h_3']),
-        'm_steam': steam,
-        'T_flash': T_flash,
-        'T_flash_cond': T_cond,
-        'Q_flash': Q_flash,
-        'Q_flash_cond': Q_cond,
-        'A_flash': _isothermal_area(T_flash, Q_flash, T_WW_in, cooling, inputs['U_evap'], 'evap', shape),
-        'A_flash_cond': _isothermal_area(T_cond, -Q_cond, T_CW_in, warming, inputs['U_cond'], 'cond', shape),
+        'm_water': water,
+        'T_flash': T_sat,
+        'Q_flash': duty,
+        # Effectiveness cooling/(cooling + pinch) of the flash chamber, as a conductance.
+        'UA_flash': m_WW*cp*np.log1p(cooling/inputs['T_pinch_WW']),
+        'A_flash_cond': np.where(duty > 0.0, A_cond, 0.0),
+        'p_vacuum': np.where(duty > 0.0, vacuum_power(m_WW, inputs), 0.0),
         'T_WW_out': T_WW_in - cooling,
         'T_CW_out': T_CW_in + warming,
     }
 
 
 def flash_stage_operation(otec_plant_nom, T_WW_in, T_CW_in, m_WW, m_CW, inputs):
-    """The flash stage in operation, for the warm and cold water leaving the
-    closed loop in each hour: temperatures ``T_WW_in``, ``T_CW_in`` [°C] and
-    flows ``m_WW``, ``m_CW`` [kg/s].
+    """The desalination stage in operation, for the warm and cold water leaving
+    the closed loop in each hour: temperatures ``T_WW_in``, ``T_CW_in`` [°C]
+    and flows ``m_WW``, ``m_CW`` [kg/s].
 
-    The flash chamber and the condenser can pass the duties their design
-    areas allow at these flows, with the heat-transfer coefficients
-    following the flow; the steam flow is the smallest of what either
-    allows and the design flow. NaN where the closed loop has no flow.
-    Returns the same quantities as :func:`flash_stage_design` but the areas.
+    The flash chamber and the condenser keep their design conductance, which
+    follows the flow as in the closed loop's exchangers. With effectiveness
+    e and capacity C = e m cp each, the steam settles at
+    ``T = (C_WW T_WW_in + C_CW T_CW_in) / (C_WW + C_CW)``. NaN where the
+    closed loop has no flow. Returns the quantities of
+    :func:`flash_stage_design` but the conductance and the area.
     """
     nom = otec_plant_nom
     cp = inputs['cp_water']
-    T_flash = regulated_saturation(T_WW_in, nom['T_flash_nom'], nom['T_WW_in_nom'] - nom['del_T_WW'], 'evap')
-    T_cond = regulated_saturation(T_CW_in, nom['T_flash_cond_nom'], nom['T_CW_in_nom'] + nom['del_T_CW'], 'cond')
-    shape = np.broadcast_shapes(np.shape(T_flash), np.shape(T_cond), np.shape(m_WW), np.shape(m_CW))
-    T_flash, T_cond = np.broadcast_to(T_flash, shape), np.broadcast_to(T_cond, shape)
-    states = _STEAM.calculate_cycle_states(T_flash, T_cond, None, None, inputs)
-    latent = states['h_3'] - states['h_2']
-    condensed = states['h_4'] - states['h_cond_out']
-
-    with np.errstate(divide='ignore', invalid='ignore'):
-        U_flash = inputs['U_evap']*(m_WW/nom['m_WW_nom'])**U_FLOW_EXPONENT
-        U_cond = inputs['U_cond']*(m_CW/nom['m_CW_nom'])**U_FLOW_EXPONENT
-        Q_flash_max = duty_for_area(Profile.isothermal(T_flash), nom['A_flash'], T_WW_in, m_WW, cp, U_flash, 'evap')
-        Q_cond_max = duty_for_area(Profile.isothermal(T_cond), nom['A_flash_cond'], T_CW_in, m_CW, cp, U_cond, 'cond')
-        steam = np.minimum(np.minimum(nom['m_steam_nom'], Q_flash_max/latent), Q_cond_max/condensed)
-    running = np.isfinite(m_WW) & np.isfinite(m_CW)
-    steam = np.where(running, np.nan_to_num(steam, nan=0.0), np.nan)
-    Q_flash = steam*latent
-    Q_cond = -steam*condensed
-    with np.errstate(divide='ignore', invalid='ignore'):
-        T_WW_out = np.where(steam > 0.0, T_WW_in - Q_flash/(m_WW*cp), T_WW_in)
-        T_CW_out = np.where(steam > 0.0, T_CW_in - Q_cond/(m_CW*cp), T_CW_in)
+    running = (m_WW > 0.0) & (m_CW > 0.0)
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        UA_flash = nom['UA_flash']*(m_WW/nom['m_WW_nom'])**U_FLOW_EXPONENT
+        UA_cond = inputs['U_steam_cond']*nom['A_flash_cond']*(m_CW/nom['m_CW_nom'])**U_FLOW_EXPONENT
+        C_WW = m_WW*cp*-np.expm1(-UA_flash/(m_WW*cp))
+        C_CW = m_CW*cp*-np.expm1(-UA_cond/(m_CW*cp))
+        T_sat = (C_WW*T_WW_in + C_CW*T_CW_in)/(C_WW + C_CW)
+        duty = np.where(running, C_WW*(T_WW_in - T_sat), 0.0)
+        T_sat = np.where(running, T_sat, np.nan)
+        water = np.where(running, duty/_latent_heat(np.where(running, T_sat, 20.0), inputs), 0.0)
+        T_WW_out = np.where(running, T_WW_in - duty/(m_WW*cp), T_WW_in)
+        T_CW_out = np.where(running, T_CW_in + duty/(m_CW*cp), T_CW_in)
+    no_flow = ~(np.isfinite(m_WW) & np.isfinite(m_CW))
     return {
-        'p_flash': -steam*(states['h_3'] - states['h_4']),
-        'm_steam': steam,
-        'T_flash': T_flash,
-        'T_flash_cond': T_cond,
-        'Q_flash': Q_flash,
-        'Q_flash_cond': Q_cond,
+        'm_water': np.where(no_flow, np.nan, water),
+        'T_flash': T_sat,
+        'Q_flash': np.where(no_flow, np.nan, duty),
+        'p_vacuum': np.where(no_flow, np.nan, np.where(running, vacuum_power(m_WW, inputs), 0.0)),
         'T_WW_out': T_WW_out,
         'T_CW_out': T_CW_out,
     }

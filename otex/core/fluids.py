@@ -534,6 +534,14 @@ def water_saturation_pressure(T):
     return float(p) if np.ndim(T) == 0 else p
 
 
+def water_vapour_volume(T):
+    """Specific volume [m3/kg] of saturated steam at ``T`` [°C]: an ideal gas
+    (R = 0.461526 kJ/kg K) at the IAPWS-IF97 saturation pressure, within
+    0.2 % of IAPWS-95 below 30 °C."""
+    T = np.asarray(T, dtype=float)
+    return 0.461526 * (T + 273.15) / (water_saturation_pressure(T) * 100.0)
+
+
 def water_saturation_temperature(p):
     """Saturation temperature [°C] of pure water at ``p`` [bar] (IAPWS-IF97)."""
     n = _IF97_N
