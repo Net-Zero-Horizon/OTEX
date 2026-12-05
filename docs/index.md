@@ -39,6 +39,7 @@ tutorials/uncertainty_analysis
 :maxdepth: 2
 :caption: Reference
 
+validation
 api/README
 ```
 

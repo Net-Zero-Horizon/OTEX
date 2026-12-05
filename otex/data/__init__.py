@@ -1,15 +1,9 @@
 # -*- coding: utf-8 -*-
 """
 OTEX Data Module
-Oceanographic data processing (CMEMS, HYCOM, NetCDF) and bundled reference data.
+Ocean temperature data (CMEMS, HYCOM), region and site catalogues, and
+reference layers fetched on demand.
 """
-
-# Lazy import for cmems/hycom to avoid copernicusmarine dependency at package import
-# from .cmems import (
-#     download_data,
-#     data_processing,
-#     load_temperatures,
-# )
 
 from .resources import (
     get_data_path,
@@ -35,7 +29,6 @@ __all__ = [
     "get_data_path",
     "load_regions",
     "load_sites",
-    # New on-demand catalog (0.2.0+)
     "BBox",
     "Region",
     "resolve_region",
@@ -50,7 +43,7 @@ __all__ = [
 
 
 def __getattr__(name):
-    """Lazy import for CMEMS/HYCOM functions."""
+    """Import the CMEMS / HYCOM functions on first use: they need copernicusmarine."""
     if name in ("download_data", "data_processing", "load_temperatures"):
         from . import cmems
         return getattr(cmems, name)

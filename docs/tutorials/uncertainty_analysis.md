@@ -246,10 +246,16 @@ for p in params:
 Default parameters include:
 - Turbine isentropic efficiency
 - Pump isentropic efficiency
-- Heat transfer coefficients (U_evap, U_cond)
+- Heat transfer coefficients (U_evap, U_cond) and seawater loss (K_L) of the
+  heat exchangers, over the measured range of real units (see
+  [Verification and validation](../validation.md))
+- Vacuum-system power, for the open and hybrid cycles
+  (`get_default_parameters('rankine_open')`)
 - CAPEX factors (turbine, HX, pump, structure)
 - OPEX factor
 - Discount rate
+
+The analyses use the parameters of their `cycle_type` when no `config` is given.
 
 ### Custom Parameters
 

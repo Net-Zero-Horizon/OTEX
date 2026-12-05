@@ -125,8 +125,7 @@ under SSP2-4.5 / 2050.
 OTEX pins specific CMIP6 dataset versions in
 ``otex/data/climate.py::_DEFAULT_CATALOG`` (e.g. CanESM5 `v20190429`,
 EC-Earth3 `v20200918`, MPI-ESM1-2-LR `v20190710`). To use newer
-versions or substitute models, override the catalog via the
-``OTEX_CMIP6_CATALOG`` environment variable.
+versions or other models, add their Zarr paths to ``_DEFAULT_CATALOG``.
 
 ## Caveats
 

@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-OTEX Thermodynamic Cycles Module
-Implements different OTEC power cycles
+OTEC power cycles.
 
 Supported cycles:
-- Rankine Closed Cycle (original)
+- Rankine Closed Cycle
 - Rankine Open Cycle (Flash)
 - Rankine Hybrid Cycle (Open-Closed)
 - Kalina Cycle (NH3-H2O mixture: separator, regenerator, absorber)
@@ -15,15 +14,12 @@ Supported cycles:
 
 import numpy as np
 from abc import ABC, abstractmethod
-from .fluids import WorkingFluid
 
 
 def _to_scalar(x):
-    """Coerce a 0-d or single-element array to a Python float.
+    """First element of ``x`` as a Python float, NaN if ``x`` is empty.
 
-    NumPy >= 2.0 raises ``TypeError`` for ``float(arr)`` when ``arr.ndim > 0``,
-    even for 1-element arrays (was a deprecation warning since NumPy 1.25).
-    Use this helper anywhere we want a scalar regardless of input ndim.
+    ``float(arr)`` is deprecated for arrays with ``ndim > 0`` since NumPy 1.25.
     """
     arr = np.asarray(x)
     if arr.size == 0:
@@ -37,72 +33,44 @@ class ThermodynamicCycle(ABC):
     """
 
     def __init__(self, name, working_fluid):
-        """
-        Args:
-            name: Name of the cycle
-            working_fluid: WorkingFluid instance
-        """
+        """``working_fluid`` is a WorkingFluid, an AmmoniaWaterMixture or None (open cycle)."""
         self.name = name
         self.fluid = working_fluid
 
     @abstractmethod
     def calculate_cycle_states(self, T_evap, T_cond, p_evap, p_cond, inputs):
         """
-        Calculate thermodynamic states at all points in the cycle
+        Thermodynamic states at every point of the cycle.
 
         Args:
             T_evap: Evaporator temperature [°C]
             T_cond: Condenser temperature [°C]
             p_evap: Evaporator pressure [bar]
             p_cond: Condenser pressure [bar]
-            inputs: Dictionary with efficiencies and other parameters
+            inputs: Efficiencies and other parameters
 
         Returns:
-            states: Dictionary with thermodynamic states
-                   e.g., {'h_1': ..., 'h_2': ..., 's_1': ..., etc.}
+            dict of states, e.g. {'h_1': ..., 's_1': ...} [kJ/kg, kJ/(kg K)]
         """
         pass
 
     @abstractmethod
     def calculate_mass_flow(self, p_gross, states):
-        """
-        Calculate required mass flow rate for target gross power
-
-        Args:
-            p_gross: Target gross power output [kW] (negative value)
-            states: Dictionary with thermodynamic states
-
-        Returns:
-            m_fluid: Mass flow rate [kg/s]
-        """
+        """Working-fluid mass flow [kg/s] for a gross power ``p_gross`` [kW, negative]."""
         pass
 
     @abstractmethod
     def calculate_pump_power(self, m_fluid, states, inputs):
-        """
-        Calculate pump power consumption
-
-        Args:
-            m_fluid: Mass flow rate [kg/s]
-            states: Dictionary with thermodynamic states
-            inputs: Dictionary with efficiencies
-
-        Returns:
-            p_pump: Pump power [kW] (negative value)
-        """
+        """Pump power [kW, positive: power drawn] for a mass flow ``m_fluid`` [kg/s]."""
         pass
 
     def calculate_heat_transfer(self, m_fluid, states):
         """
-        Calculate heat transfer in evaporator and condenser
-
-        Args:
-            m_fluid: Mass flow rate [kg/s]
-            states: Dictionary with thermodynamic states
+        Evaporator and condenser duties [kW] for a mass flow ``m_fluid`` [kg/s].
 
         Returns:
-            Q_evap: Evaporator heat transfer [kW]
-            Q_cond: Condenser heat transfer [kW]
+            Q_evap: Evaporator duty, positive
+            Q_cond: Condenser duty, negative (heat leaves the working fluid)
         """
         Q_evap = m_fluid * (states['h_3'] - states['h_2'])
         Q_cond = m_fluid * (states['h_1'] - states['h_4'])
@@ -111,7 +79,7 @@ class ThermodynamicCycle(ABC):
 
 class RankineClosedCycle(ThermodynamicCycle):
     """
-    Closed Rankine Cycle (original OTEX implementation)
+    Closed Rankine cycle with a pure working fluid.
 
     Cycle diagram:
     1 → 2: Pump (liquid compression)
@@ -125,57 +93,44 @@ class RankineClosedCycle(ThermodynamicCycle):
 
     def calculate_cycle_states(self, T_evap, T_cond, p_evap, p_cond, inputs):
         """
-        Calculate Rankine cycle states
+        Rankine cycle states [kJ/kg, kJ/(kg K)]:
 
-        Returns states dictionary with:
         - h_1, s_1: Condenser outlet (saturated liquid)
         - h_2, s_2: Pump outlet (compressed liquid)
         - h_3, s_3: Evaporator outlet (saturated vapor)
         - h_4, s_4: Turbine outlet (two-phase mixture)
         - x_4: Vapor quality at turbine outlet
+        - h_4_isen, x_4_isen: Isentropic turbine outlet
         """
 
         eff_isen_turb = inputs['eff_isen_turb']
         eff_isen_pump = inputs['eff_isen_pump']
 
-        # Use scalar density value - liquid density is nearly constant with pressure
-        if 'rho_NH3' in inputs:
-            rho_fluid = inputs['rho_NH3']
-        else:
-            # Use a scalar pressure for density calculation (take mean if array)
-            p_cond_scalar = np.mean(p_cond) if isinstance(p_cond, np.ndarray) else p_cond
-            rho_fluid = self.fluid.density_liquid(p=p_cond_scalar)
+        # The pumped liquid is the condensate; its density barely changes with pressure.
+        rho_fluid = self.fluid.density_liquid(p=p_cond)
 
-        # State 1: Condenser outlet (saturated liquid at p_cond)
         h_1 = self.fluid.enthalpy_liquid(p=p_cond)
         s_1 = self.fluid.entropy_liquid(p=p_cond)
 
-        # State 2: Pump outlet (compressed liquid at p_evap)
-        # Pump work: W_pump = v * (p2 - p1) / eff
-        # For liquid, v ≈ 1/rho
+        # Pump work v dp / eff with v = 1/rho; 1 bar m3/kg = 100 kJ/kg.
         h_2 = 1/rho_fluid * (p_evap - p_cond) * 100000/1000 / eff_isen_pump + h_1
-        # Entropy approximately constant for liquid compression
+        # Entropy rise in the pump neglected.
         s_2 = s_1
 
-        # State 3: Evaporator outlet (saturated vapor at p_evap)
         h_3 = self.fluid.enthalpy_vapor(p=p_evap)
         s_3 = self.fluid.entropy_vapor(p=p_evap)
 
-        # State 4: Turbine outlet (two-phase at p_cond)
-        # First calculate isentropic expansion (s_4s = s_3)
+        # Turbine outlet: isentropic expansion to p_cond, then the turbine efficiency.
         h_4_liq = self.fluid.enthalpy_liquid(p=p_cond)
         h_4_vap = self.fluid.enthalpy_vapor(p=p_cond)
         s_4_liq = self.fluid.entropy_liquid(p=p_cond)
         s_4_vap = self.fluid.entropy_vapor(p=p_cond)
 
-        # Quality at isentropic state
         x_4_isen = self.fluid.quality_from_entropy(s_3, s_4_liq, s_4_vap)
         h_4_isen = self.fluid.enthalpy_two_phase(h_4_liq, h_4_vap, x_4_isen)
 
-        # Actual state accounting for turbine efficiency
         h_4 = (h_4_isen - h_3) * eff_isen_turb + h_3
 
-        # Actual quality
         x_4 = self.fluid.quality_from_enthalpy(h_4, h_4_liq, h_4_vap)
         s_4 = self.fluid.entropy_two_phase(s_4_liq, s_4_vap, x_4)
 
@@ -196,21 +151,15 @@ class RankineClosedCycle(ThermodynamicCycle):
         return states
 
     def calculate_mass_flow(self, p_gross, states):
-        """
-        Calculate mass flow from gross power output
-        p_gross is negative (convention: power out is negative)
+        """Mass flow [kg/s] for a gross power ``p_gross`` [kW, negative].
 
-        W_gross = m * (h_4 - h_3)
+        p_gross = m (h_4 - h_3)
         """
         m_fluid = p_gross / (states['h_4'] - states['h_3'])
         return m_fluid
 
     def calculate_pump_power(self, m_fluid, states, inputs):
-        """
-        Calculate pump power consumption
-
-        W_pump = m * (h_2 - h_1) / eff_mech
-        """
+        """Working-fluid pump power [kW, positive]: m (h_2 - h_1) / eff_mech."""
         eff_mech = inputs['eff_pump_NH3_mech']
         p_pump = m_fluid * (states['h_2'] - states['h_1']) / eff_mech
         return p_pump
@@ -218,25 +167,26 @@ class RankineClosedCycle(ThermodynamicCycle):
 
 class RankineOpenCycle(ThermodynamicCycle):
     """
-    Open Rankine Cycle (Flash Steam)
-    Uses seawater directly as working fluid
+    Open Rankine cycle (flash steam): the seawater is the working fluid.
 
-    This is a simplified implementation suitable for OTEC analysis.
-    Assumes:
+    Simplified model. Assumes:
     - Flash evaporation of warm seawater under vacuum
     - Steam expansion through turbine
     - Surface condensation with cold seawater
     - Simplified water/steam properties
     """
 
+    # Vacuum-system power over steam-turbine power: the gases of the warm
+    # water and the air leaks, with 80 % compressors (Penney et al. 1984,
+    # SERI/TP-252-2331, Table 2: 41 of 825 kW).
+    vacuum_pump_factor = 0.05
+
     def __init__(self):
-        # Open cycle doesn't need a separate working fluid
-        # It uses seawater directly
         super().__init__('Rankine Open (Flash)', None)
 
     def calculate_cycle_states(self, T_evap, T_cond, p_evap, p_cond, inputs):
         """
-        Flash steam cycle calculation
+        Flash steam cycle states.
 
         States (simplified):
         1: Warm seawater inlet (liquid)
@@ -244,74 +194,46 @@ class RankineOpenCycle(ThermodynamicCycle):
         3: Turbine inlet (saturated vapor from flash chamber)
         4: Turbine exit (two-phase after expansion)
 
-        Simplified water/steam properties used
+        Water and steam properties are approximations: h = cp T for the
+        liquid, h_fg = 2500 - 2.4 T [kJ/kg]. ``p_evap`` and ``p_cond`` are
+        not used.
         """
 
-        # T_evap is the saturation temperature of the flash chamber, where
-        # the steam forms; the plant passes T_WW_in - del_T_WW - T_pinch_WW,
-        # so the warm seawater leaves the chamber T_pinch_WW above it.
-        # T_cond is the condensing temperature.
-        #
-        # The steam used to form 3 K below T_evap, on top of the temperature
-        # drop and pinch the plant had already taken off: the plant flashed
-        # 3 K colder than its own design temperature.
+        # T_evap is the flash-chamber saturation temperature; the plant passes
+        # T_WW_in - del_T_WW - T_pinch_WW. T_cond is the condensing temperature.
         T_flash = T_evap
 
-        # State 1: liquid water at the flash temperature (simplified:
-        # h = cp * T). The water that flashes leaves this state.
-        cp_water = 4.18  # kJ/kg·K (specific heat of water)
+        cp_water = 4.18  # kJ/(kg K)
         h_1 = cp_water * T_evap
         s_1 = cp_water * np.log((T_evap + 273.15) / 273.15)  # Simplified entropy
 
-        # Latent heat of vaporization at flash temperature (temperature dependent)
-        h_fg_flash = 2500 - 2.4 * T_flash  # Approximate kJ/kg at flash temperature
+        h_fg_flash = 2500 - 2.4 * T_flash  # Latent heat [kJ/kg], linear approximation
 
-        # Saturation enthalpy of liquid at flash temperature
         h_f_flash = cp_water * T_flash
         h_g_flash = h_f_flash + h_fg_flash
 
-        # Fraction of the warm seawater that flashes when it cools by
-        # inputs['del_T_WW'] (3 K if not given). Only calculate_mass_flow
-        # uses it; the plant takes the seawater flow from its heat balance.
-        del_T_WW = inputs.get('del_T_WW', 3.0)
-        quality_flash = np.where(h_fg_flash > 0, cp_water * del_T_WW / h_fg_flash, 0)
-        # Typical flash quality for OTEC: 0.5-1.5% (0.005-0.015)
-        quality_flash = np.clip(quality_flash, 0.001, 0.02)
-
-        h_2 = h_1  # Isenthalpic flash (energy conserved)
+        h_2 = h_1  # Isenthalpic flash
         s_2 = s_1  # Approximate
 
-        # State 3: Saturated vapor to turbine (separator output)
         h_3 = h_g_flash
-        # Simplified entropy for saturated vapor at flash temperature
+        # s_g = s_f + h_fg / T
         s_3 = cp_water * np.log((T_flash + 273.15) / 273.15) + h_fg_flash / (T_flash + 273.15)
 
-        # State 4: Turbine exit (isentropic expansion, then actual with efficiency)
-        # Expansion to condenser pressure
-
-        # Condenser saturation properties
+        # State 4: turbine exit at the condenser pressure
         h_f_cond = cp_water * T_cond
         h_fg_cond = 2500 - 2.4 * T_cond
-        h_g_cond = h_f_cond + h_fg_cond
-
-        # Isentropic entropy at condenser pressure (simplified)
         s_f_cond = cp_water * np.log((T_cond + 273.15) / 273.15)
         s_fg_cond = h_fg_cond / (T_cond + 273.15)
-        s_g_cond = s_f_cond + s_fg_cond
 
-        # Quality at isentropic state
-        # Handle both scalar and array inputs
         x_4_isen = np.where(s_fg_cond > 0,
                             np.clip((s_3 - s_f_cond) / s_fg_cond, 0, 1),
                             0)
 
         h_4_isen = h_f_cond + x_4_isen * h_fg_cond
 
-        # Actual state accounting for turbine efficiency
         eff_isen_turb = inputs.get('eff_isen_turb', 0.82)
         h_4 = (h_4_isen - h_3) * eff_isen_turb + h_3
 
-        # Actual quality
         x_4 = np.where(h_fg_cond > 0, (h_4 - h_f_cond) / h_fg_cond, 0)
         x_4 = np.clip(x_4, 0, 1)
         s_4 = s_f_cond + x_4 * s_fg_cond
@@ -328,144 +250,37 @@ class RankineOpenCycle(ThermodynamicCycle):
             'x_4': x_4,
             'h_4_isen': h_4_isen,
             'x_4_isen': x_4_isen,
-            'quality_flash': quality_flash,
             # Condensate (fresh water) leaving the condenser.
             'h_cond_out': cp_water * T_cond,
-            # Temperatures stored so calculate_heat_transfer can compute
-            # the flash latent-heat duty without re-deriving them.
             'T_evap': T_evap,
             'T_cond': T_cond,
-            'T_flash': T_flash,
         }
 
         return states
 
     def calculate_mass_flow(self, p_gross, states):
-        """
-        Calculate mass flow from gross power output
-
-        For open cycle, p_gross is the steam turbine power
-        Note: This is the STEAM mass flow, not total seawater flow
-        Total seawater flow = m_steam / quality_flash
-
-        W_gross = m_steam * (h_4 - h_3)
-        """
-        # Mass flow of steam through turbine
-        m_steam = p_gross / (states['h_4'] - states['h_3'])
-
-        # Store for later use
-        states['m_steam'] = m_steam
-
-        # Total warm seawater flow needed
-        if states['quality_flash'] > 0:
-            m_seawater_total = m_steam / states['quality_flash']
-        else:
-            m_seawater_total = m_steam * 100  # Assume 1% flash if not calculated
-
-        return m_seawater_total
+        """Steam flow [kg/s] through the turbine for a gross power ``p_gross`` [kW, negative]."""
+        return p_gross / (states['h_4'] - states['h_3'])
 
     def calculate_pump_power(self, m_fluid, states, inputs):
+        """Vacuum-system power [kW, positive] for a steam flow ``m_fluid`` [kg/s].
+
+        The steam needs no feed pump, and the plant adds the seawater pumps.
+        The vacuum system removes the gases the seawater releases as it
+        flashes: ``inputs['vacuum_pump_factor']`` of the turbine power.
         """
-        Calculate pump power consumption for open cycle
-
-        For open cycle, pump power includes:
-        1. Warm water pumps (large flow rate for flash evaporation)
-        2. Cold water pumps (for condensation)
-        3. Vacuum pumps for non-condensable gases removal
-        4. Condensate extraction pumps
-
-        Note: Open cycle requires MUCH larger seawater flow rates than closed cycle
-        because only a small fraction (~0.5-1.5%) flashes to steam.
-
-        Args:
-            m_fluid: Total warm seawater mass flow [kg/s]
-            states: Dictionary with thermodynamic states
-            inputs: Dictionary with pump parameters
-
-        Returns:
-            p_pump_total: Total pump power [kW] (positive value)
-        """
-        # Get pump efficiencies
-        eff_pump_mech = inputs.get('eff_pump_SW_mech', 0.90)
-        eff_pump_hydr = inputs.get('eff_pump_SW_hyd', 0.80)
-        eff_pump = eff_pump_mech * eff_pump_hydr
-
-        # Seawater density
-        rho_sw = inputs.get('rho_SW', 1025)  # kg/m³
-
-        # --- Warm water pump ---
-        # Head required: intake depth + friction losses + flash chamber vacuum head
-        # Typical: 5-10 m for intake + 3-5 m friction + 5-8 m vacuum head
-        head_ww = inputs.get('head_WW_pump', 15)  # meters
-        g = 9.81  # m/s²
-
-        # Warm water flow is the total seawater flow (m_fluid)
-        m_ww = m_fluid
-        p_pump_ww = m_ww * g * head_ww / (eff_pump * 1000)  # kW
-
-        # --- Cold water pump ---
-        # Cold water flow determined by condenser heat balance
-        # Typically 1.5-2x warm water flow for open cycle
-        # Cold water comes from ~1000m depth, so higher head
-        cw_ww_ratio = inputs.get('CW_WW_ratio', 1.8)
-        m_cw = m_ww * cw_ww_ratio
-        head_cw = inputs.get('head_CW_pump', 25)  # meters (deeper intake)
-        p_pump_cw = m_cw * g * head_cw / (eff_pump * 1000)  # kW
-
-        # --- Vacuum pump ---
-        # Non-condensable gas removal (dissolved gases released during flash)
-        # Typically 2-4% of gross power for open cycle
-        vacuum_pump_factor = inputs.get('vacuum_pump_factor', 0.035)  # 3.5%
-        p_gross = inputs.get('p_gross', -100000)
-        p_vacuum = abs(p_gross) * vacuum_pump_factor
-
-        # --- Condensate pump ---
-        # Extract fresh water from condenser
-        m_steam = states.get('m_steam', m_fluid * 0.01)  # Steam flow
-        if hasattr(m_steam, '__len__'):
-            m_condensate = m_steam
-        else:
-            m_condensate = np.atleast_1d(m_steam)
-        head_condensate = 10  # meters
-        p_pump_condensate = m_condensate * g * head_condensate / (eff_pump * 1000)
-
-        # Total pump power. Note: the warm- and cold-seawater pump terms
-        # above duplicate what plant/sizing.py computes from pipe friction.
-        # Open cycle is currently used standalone (not in the regional
-        # plant pipeline) so the duplication does not corrupt production
-        # results, but a future refactor should choose one accounting site.
-        p_pump_total = p_pump_ww + p_pump_cw + p_vacuum + p_pump_condensate
-
-        return p_pump_total
+        factor = inputs.get('vacuum_pump_factor', self.vacuum_pump_factor)
+        return factor * m_fluid * (states['h_3'] - states['h_4'])
 
     def calculate_heat_transfer(self, m_fluid, states):
+        """Evaporator and condenser duties [kW] for a steam flow ``m_fluid`` [kg/s].
+
+        The steam takes its latent heat from the warm seawater (Q_evap,
+        positive) and leaves the condenser as fresh water at the condensing
+        temperature (Q_cond, negative).
         """
-        Heat duties for the open (flash-evaporation) cycle.
-
-        The base-class formula `Q = m * (h_3 - h_2)` is wrong for the
-        open cycle because m_fluid is the total warm-seawater flow but
-        only m_steam = m_fluid * quality_flash actually evaporates.
-        Using the base formula gave Q_evap ~190× the real value (the
-        NH3-water enthalpy span got multiplied by the entire seawater
-        flow instead of just the flashed vapor). Net efficiency reported
-        by code paths that consume Q_evap was correspondingly off.
-
-        Returns the same 2-tuple shape as the base class:
-            Q_evap = heat absorbed from warm seawater  (≡ m_steam·h_fg)
-            Q_cond = heat rejected to cold seawater    (steam condensation)
-        """
-        m_steam = np.atleast_1d(states.get('m_steam', m_fluid * states.get('quality_flash', 0.01)))
-        T_flash = np.atleast_1d(states.get('T_flash', 18.0))
-        h_fg_flash = 2500.0 - 2.4 * T_flash
-        Q_evap = m_steam * h_fg_flash
-
-        # Steam condenses from state 4 (turbine outlet, two-phase) to
-        # saturated liquid at T_cond. The reference enthalpy of liquid
-        # water at T_cond closes the heat-rejection balance.
-        cp_water = 4.18
-        T_cond_arr = np.atleast_1d(states.get('T_cond', 9.0))
-        h_f_cond = cp_water * T_cond_arr
-        Q_cond = m_steam * (h_f_cond - np.atleast_1d(states['h_4']))
+        Q_evap = m_fluid * (states['h_3'] - states['h_2'])
+        Q_cond = m_fluid * (states['h_cond_out'] - states['h_4'])
         return Q_evap, Q_cond
 
 
@@ -474,9 +289,7 @@ class RankineOpenCycle(ThermodynamicCycle):
 # inlet to the bubble point.
 _PROFILE_POINTS = 16
 # The design search of the mixture cycles visits separator and
-# condenser-outlet temperatures on a grid of 1/_NODES_PER_K kelvin, the
-# resolution to which the plant rounds the evaporating and condensing
-# temperatures of the pure fluids.
+# condenser-outlet temperatures on a grid of 1/_NODES_PER_K kelvin.
 _NODES_PER_K = 10
 # Rows a state table keeps before it starts over.
 _TABLE_LIMIT = 400000
@@ -656,10 +469,6 @@ class _AbsorptionCycle(ThermodynamicCycle):
         self.mixture = mixture_fluid
         self._tables = {}
 
-    # ------------------------------------------------------------------
-    # Parameters
-    # ------------------------------------------------------------------
-
     def split_ratio(self, inputs):
         """Design mass fraction of the basic solution that leaves the separator as vapour."""
         f = float(inputs.get(self._SPLIT_KEY, self._SPLIT_DEFAULT))
@@ -675,9 +484,7 @@ class _AbsorptionCycle(ThermodynamicCycle):
         if approach < 0.0:
             raise ValueError(f"inputs['{self._APPROACH_KEY}'] must not be negative, got {approach}.")
         return {
-            # The composition is read here, not in the solver: ``x_basic``
-            # may change on an existing cycle object, and the state tables
-            # are kept per set of parameters.
+            # Part of the table key: x_basic may change on an existing cycle object.
             'x_basic': self.x_basic,
             'split': self.split_ratio(inputs),
             'eff_turb': float(inputs.get('eff_isen_turb', 0.82)),
@@ -696,10 +503,6 @@ class _AbsorptionCycle(ThermodynamicCycle):
             table = self._tables[key] = _StateTable(
                 lambda *columns: self._solve(*columns, parameters))
         return table
-
-    # ------------------------------------------------------------------
-    # States
-    # ------------------------------------------------------------------
 
     def calculate_cycle_states(self, T_evap, T_cond, p_evap, p_cond, inputs):
         """States of the loop.
@@ -814,10 +617,9 @@ class _AbsorptionCycle(ThermodynamicCycle):
     def _liquid_temperature(self, h, T_near, p, x):
         """Temperature [°C] of a liquid of enthalpy ``h``, starting from ``T_near``.
 
-        Chord steps with the heat capacity at ``T_near``, to 1e-9 K. The
-        single step this used to take missed by 0.01 K from 6 K away (the
-        feed-heater outlet of the Uehara cycle, the evaporator inlet), and
-        which way the saturated feed heater went depended on round-off.
+        Chord steps with the heat capacity at ``T_near``, to 1e-9 K. One
+        step misses by 0.01 K from 6 K away (the Uehara feed-heater outlet,
+        the evaporator inlet), too coarse for the saturated feed-heater check.
         """
         mix = self.mixture
         cp = mix.enthalpy_liquid(T_near + 0.5, p, x) - mix.enthalpy_liquid(T_near - 0.5, p, x)
@@ -886,10 +688,6 @@ class _AbsorptionCycle(ThermodynamicCycle):
         T = np.concatenate([T_out[:, None], T_cool], axis=1)
         q = (h - h_out[:, None]) / (h_in - h_out)[:, None]
         return q, T, T_in, T_bubble
-
-    # ------------------------------------------------------------------
-    # Design
-    # ------------------------------------------------------------------
 
     def glide_design(self, T_WW_in, T_CW_in, del_T_WW, del_T_CW, pinch_WW, pinch_CW, inputs,
                      p_evap=None, p_cond=None):
@@ -1002,10 +800,6 @@ class _AbsorptionCycle(ThermodynamicCycle):
         out['x_basic'] = self.x_basic
         return out
 
-    # ------------------------------------------------------------------
-    # Flows and duties of a plant of given gross power
-    # ------------------------------------------------------------------
-
     def calculate_mass_flow(self, p_gross, states):
         """Mass flows [kg/s] for a gross turbine power ``p_gross`` [kW, negative].
 
@@ -1026,10 +820,10 @@ class _AbsorptionCycle(ThermodynamicCycle):
         }
 
     def calculate_heat_transfer(self, m_flows, states):
-        """Evaporator duty, condenser duty (heat rejected, positive) and regenerator duty [kW]."""
+        """Evaporator duty (positive), condenser duty (negative) and regenerator duty [kW]."""
         m_basic = m_flows['m_basic']
         Q_evap = m_basic * states['q_evap']
-        Q_cond = -m_basic * states['q_cond']
+        Q_cond = m_basic * states['q_cond']
         Q_regen = m_flows['m_lean'] * (states['h_7'] - states['h_8'])
         return Q_evap, Q_cond, Q_regen
 
@@ -1101,16 +895,10 @@ class KalinaCycle(_AbsorptionCycle):
     """
 
     _SPLIT_KEY = 'kalina_split_ratio'
-    # Boiling 70 % of the default 95 % solution spreads the glide over
-    # about 4 K, close to what the seawater gives up. Over warm water at
-    # 22-30 degC and cold water at 4.5-6.5 degC (seawater drops chosen for
-    # the lowest LCOE, 1 K pinches, default costs) this pair comes within
-    # 1.5 % of the lowest LCOE over composition and split ratio at every
-    # site. Pairs with more glide (94 % and 0.70, 95 % and 0.75) do 0.5-0.9 %
-    # better on average at 26-29 degC but 11-26 % worse at 22 degC warm and
-    # 6.5 degC cold water, where the glide outgrows the seawater. At 0.30
-    # the glide is under 1 K and the plant costs 4.5 % more than the
-    # ammonia Rankine plant.
+    # Boiling 70 % of the default 95 % solution gives about 4 K of glide, close
+    # to the seawater drop. With warm water at 22-30 degC and cold water at
+    # 4.5-6.5 degC it comes within 1.5 % of the lowest LCOE over composition
+    # and split ratio at every site.
     _SPLIT_DEFAULT = 0.70
     _APPROACH_KEY = 'kalina_regen_approach_K'
 
@@ -1177,13 +965,11 @@ class UeharaCycle(_AbsorptionCycle):
     """
 
     _SPLIT_KEY = 'uehara_split_ratio'
-    # The split ratio of KalinaCycle, which comes within 1.5 % of the
-    # lowest LCOE at the same conditions, and an extraction a quarter of
-    # the way up from the condenser pressure (between 0.15 and 0.4 the
-    # LCOE changes by less than 0.1 %).
+    # Same as KalinaCycle; within 1.5 % of the lowest LCOE at the same conditions.
     _SPLIT_DEFAULT = 0.70
     _APPROACH_KEY = 'uehara_regen_approach_K'
     _EXTRACTION_KEY = 'uehara_extraction_pressure_fraction'
+    # Between 0.15 and 0.4 the LCOE changes by less than 0.1 %.
     _EXTRACTION_DEFAULT = 0.25
     _RATIO_KEY = 'uehara_extraction_ratio'
 
@@ -1260,319 +1046,44 @@ class UeharaCycle(_AbsorptionCycle):
         }
 
 
-class RankineHybridCycle(ThermodynamicCycle):
+class RankineHybridCycle(RankineClosedCycle):
     """
-    Hybrid Rankine Cycle (Open-Closed Combined)
-    Combines closed Rankine cycle with open flash cycle for maximum power generation
+    Closed Rankine cycle with a flash-steam turbine on the warm-water outlet.
 
-    Configuration:
-    1. Primary closed cycle (NH3) - main power generation
-    2. Secondary open cycle (flash steam) - extracts additional power from residual heat
-
-    Flow sequence:
-    - Warm seawater first heats NH3 in closed cycle evaporator
-    - Partially cooled warm water then flashes in vacuum chamber
-    - Flash steam expands through secondary turbine
-    - Both cycles share cold seawater for condensation
-
-    Advantages:
-    - 8-15% higher power output compared to closed cycle alone
-    - Better utilization of available thermal energy
-    - Modest increase in complexity
-    - Proven concept for OTEC applications
-
-    States:
-    Closed cycle: 1-4 (same as RankineClosedCycle)
-    Open cycle: 5-8 (flash and steam expansion)
+    The closed loop is that of :class:`RankineClosedCycle` at the main-turbine
+    power. The flash turbine adds ``inputs['hybrid_secondary_boost']`` of
+    that power to the electric output, and its vacuum system draws
+    ``inputs['vacuum_pump_factor']`` of the flash-turbine power.
     """
+
+    # Flash-turbine power over main-turbine power.
+    secondary_boost = 0.10
+    # Vacuum-system power over flash-turbine power, as in the open cycle.
+    vacuum_pump_factor = RankineOpenCycle.vacuum_pump_factor
 
     def __init__(self, working_fluid):
-        super().__init__('Rankine Hybrid (Open-Closed)', working_fluid)
+        ThermodynamicCycle.__init__(self, 'Rankine Hybrid (Open-Closed)', working_fluid)
 
-    def calculate_cycle_states(self, T_evap, T_cond, p_evap, p_cond, inputs):
-        """
-        Calculate hybrid cycle states
-
-        Closed cycle (primary):
-        1: Condenser outlet (saturated liquid NH3)
-        2: Pump outlet (compressed liquid NH3)
-        3: Evaporator outlet (saturated vapor NH3)
-        4: Turbine outlet (two-phase NH3)
-
-        Open cycle (secondary):
-        5: Warm seawater after closed evaporator (liquid)
-        6: Flash chamber (two-phase water)
-        7: Flash steam to turbine (saturated vapor)
-        8: Flash turbine outlet (two-phase water)
-
-        Returns:
-            states: Dictionary with all thermodynamic states
-        """
-
-        eff_isen_turb = inputs['eff_isen_turb']
-        eff_isen_pump = inputs['eff_isen_pump']
-
-        # === CLOSED CYCLE (NH3) - Primary power generation ===
-
-        # Use scalar density value
-        if 'rho_NH3' in inputs:
-            rho_fluid = inputs['rho_NH3']
-        else:
-            p_cond_scalar = np.mean(p_cond) if isinstance(p_cond, np.ndarray) else p_cond
-            rho_fluid = self.fluid.density_liquid(p=p_cond_scalar)
-
-        # State 1: Condenser outlet (saturated liquid at p_cond)
-        h_1 = self.fluid.enthalpy_liquid(p=p_cond)
-        s_1 = self.fluid.entropy_liquid(p=p_cond)
-
-        # State 2: Pump outlet (compressed liquid at p_evap)
-        h_2 = 1/rho_fluid * (p_evap - p_cond) * 100000/1000 / eff_isen_pump + h_1
-        s_2 = s_1
-
-        # State 3: Evaporator outlet (saturated vapor at p_evap)
-        h_3 = self.fluid.enthalpy_vapor(p=p_evap)
-        s_3 = self.fluid.entropy_vapor(p=p_evap)
-
-        # State 4: Turbine outlet (two-phase at p_cond)
-        h_4_liq = self.fluid.enthalpy_liquid(p=p_cond)
-        h_4_vap = self.fluid.enthalpy_vapor(p=p_cond)
-        s_4_liq = self.fluid.entropy_liquid(p=p_cond)
-        s_4_vap = self.fluid.entropy_vapor(p=p_cond)
-
-        x_4_isen = self.fluid.quality_from_entropy(s_3, s_4_liq, s_4_vap)
-        h_4_isen = self.fluid.enthalpy_two_phase(h_4_liq, h_4_vap, x_4_isen)
-
-        h_4 = (h_4_isen - h_3) * eff_isen_turb + h_3
-        x_4 = self.fluid.quality_from_enthalpy(h_4, h_4_liq, h_4_vap)
-        s_4 = self.fluid.entropy_two_phase(s_4_liq, s_4_vap, x_4)
-
-        # === OPEN CYCLE (Flash Steam) - Secondary power generation ===
-
-        # Warm-seawater outlet from the closed-cycle evaporator. At the
-        # cold end of the HX the WW exit approaches the NH3 saturation
-        # temperature with the pinch ΔT, so:
-        #     T_ww_post_evap = T_evap + pinch_WW
-        # The previous formula `T_evap - dT_evap` placed the WW colder
-        # than the NH3 boiling point and violated the heat-flow direction
-        # in the closed evaporator.
-        T_pinch_WW = inputs.get('T_pinch_WW', 1.0)
-        T_ww_post_evap = T_evap + T_pinch_WW
-
-        # Flash chamber temperature: a few K below the WW exit so a small
-        # fraction of the residual sensible heat can flash to steam at
-        # sub-atmospheric pressure.
-        dT_flash = inputs.get('dT_flash', 2.0)
-        T_flash = T_ww_post_evap - dT_flash
-
-        # Simplified water properties for flash cycle
-        cp_water = 4.18  # kJ/kg·K
-
-        # State 5: Warm seawater after closed evaporator (liquid)
-        h_5 = cp_water * T_ww_post_evap
-        s_5 = cp_water * np.log((T_ww_post_evap + 273.15) / 273.15)
-
-        # State 6: Flash chamber (isenthalpic flash)
-        h_6 = h_5  # Isenthalpic flash process
-
-        # Latent heat at flash temperature
-        h_fg_flash = 2500 - 2.4 * T_flash  # Approximate kJ/kg
-        h_f_flash = cp_water * T_flash
-        h_g_flash = h_f_flash + h_fg_flash
-
-        # Flash quality (fraction of vapor produced)
-        quality_flash = np.where(h_fg_flash > 0, (h_6 - h_f_flash) / h_fg_flash, 0)
-        quality_flash = np.clip(quality_flash, 0, 0.02)  # Typically 0.5-2% for hybrid OTEC
-
-        s_6 = s_5
-
-        # State 7: Saturated vapor to flash turbine
-        h_7 = h_g_flash
-        s_7 = cp_water * np.log((T_flash + 273.15) / 273.15) + h_fg_flash / (T_flash + 273.15)
-
-        # State 8: Flash turbine outlet (expansion to condenser pressure)
-        # Condenser properties
-        h_f_cond = cp_water * T_cond
-        h_fg_cond = 2500 - 2.4 * T_cond
-        h_g_cond = h_f_cond + h_fg_cond
-
-        s_f_cond = cp_water * np.log((T_cond + 273.15) / 273.15)
-        s_fg_cond = h_fg_cond / (T_cond + 273.15)
-        s_g_cond = s_f_cond + s_fg_cond
-
-        # Isentropic expansion quality
-        x_8_isen = np.where(s_fg_cond > 0,
-                            np.clip((s_7 - s_f_cond) / s_fg_cond, 0, 1),
-                            0)
-        h_8_isen = h_f_cond + x_8_isen * h_fg_cond
-
-        # Actual state with turbine efficiency
-        # Use same turbine efficiency as closed cycle
-        h_8 = (h_8_isen - h_7) * eff_isen_turb + h_7
-
-        x_8 = np.where(h_fg_cond > 0, (h_8 - h_f_cond) / h_fg_cond, 0)
-        x_8 = np.clip(x_8, 0, 1)
-        s_8 = s_f_cond + x_8 * s_fg_cond
-
-        states = {
-            # Closed cycle states
-            'h_1': h_1,
-            's_1': s_1,
-            'h_2': h_2,
-            's_2': s_2,
-            'h_3': h_3,
-            's_3': s_3,
-            'h_4': h_4,
-            's_4': s_4,
-            'x_4': x_4,
-            'h_4_isen': h_4_isen,
-            'x_4_isen': x_4_isen,
-
-            # Open cycle states
-            'h_5': h_5,
-            's_5': s_5,
-            'h_6': h_6,
-            's_6': s_6,
-            'h_7': h_7,
-            's_7': s_7,
-            'h_8': h_8,
-            's_8': s_8,
-            'x_8': x_8,
-            'h_8_isen': h_8_isen,
-            'x_8_isen': x_8_isen,
-
-            # Flash parameters
-            'quality_flash': quality_flash,
-            'T_flash': T_flash,
-            'T_ww_post_evap': T_ww_post_evap,
-        }
-
-        return states
-
-    def calculate_mass_flow(self, p_gross, states):
-        """
-        Calculate mass flows for both cycles
-
-        Total gross power is split between:
-        - Closed cycle turbine (primary, ~85-90%)
-        - Flash turbine (secondary, ~10-15%)
-
-        Args:
-            p_gross: Total target gross power output [kW] (negative value)
-            states: Dictionary with thermodynamic states
-
-        Returns:
-            Dictionary with mass flows:
-            - m_NH3: NH3 mass flow in closed cycle [kg/s]
-            - m_steam: Steam mass flow in flash turbine [kg/s]
-            - m_seawater: Total warm seawater flow [kg/s]
-        """
-
-        # Power split: optimize based on available enthalpy drops
-        # Typical: 85-90% from closed cycle, 10-15% from flash
-        power_split_closed = 0.88  # 88% from closed cycle
-
-        # Closed cycle mass flow
-        W_closed = states['h_4'] - states['h_3']  # Negative (power out)
-        m_NH3 = (p_gross * power_split_closed) / W_closed
-
-        # Flash cycle mass flow
-        W_flash = states['h_8'] - states['h_7']  # Negative (power out)
-        m_steam = (p_gross * (1 - power_split_closed)) / W_flash
-
-        # Total warm seawater flow
-        # Steam is fraction of total seawater (quality_flash)
-        quality_flash = states['quality_flash']
-        if np.any(quality_flash > 0):
-            m_seawater = m_steam / quality_flash
-        else:
-            m_seawater = m_steam * 100  # Assume 1% if not calculated
-
-        return {
-            'm_NH3': m_NH3,
-            'm_steam': m_steam,
-            'm_seawater': m_seawater,
-            'power_split_closed': power_split_closed,
-        }
-
-    def calculate_pump_power(self, m_flows, states, inputs):
-        """
-        Cycle-internal parasitic pump power for the hybrid cycle.
-
-        By codebase convention, cycle-level methods return only the
-        working-fluid (NH3) pump plus any cycle-specific auxiliary loads
-        (here: the flash-chamber vacuum pump). Warm- and cold-seawater
-        pumping is computed separately by plant/sizing.py from the pipe
-        friction analysis, so adding it here would double-count.
-        """
-        eff_mech = inputs['eff_pump_NH3_mech']
-        m_NH3 = m_flows['m_NH3']
-
-        # 1. Closed-cycle NH3 pump
-        p_pump_NH3 = m_NH3 * (states['h_2'] - states['h_1']) / eff_mech
-
-        # 2. Vacuum pump for non-condensable gas removal in the flash chamber
-        power_split_closed = m_flows.get('power_split_closed', 0.88)
-        p_gross = inputs.get('p_gross', -100000)
-        p_flash_turbine = abs(p_gross) * (1 - power_split_closed)
-        p_vacuum = p_flash_turbine * inputs.get('vacuum_pump_factor', 0.025)
-
-        return p_pump_NH3 + p_vacuum
-
-    def calculate_heat_transfer(self, m_flows, states):
-        """
-        Calculate heat transfer in evaporators and condensers
-
-        Args:
-            m_flows: Dictionary with mass flows
-            states: Dictionary with thermodynamic states
-
-        Returns:
-            Q_evap_closed: Closed cycle evaporator heat transfer [kW]
-            Q_evap_flash: Flash evaporator (warm water cooling) [kW]
-            Q_cond_total: Total condenser heat transfer [kW]
-        """
-
-        m_NH3 = m_flows['m_NH3']
-        m_steam = m_flows['m_steam']
-        m_seawater = m_flows['m_seawater']
-
-        # Closed cycle evaporator
-        Q_evap_closed = m_NH3 * (states['h_3'] - states['h_2'])
-
-        # Flash cycle heat (from warm water latent heat of vaporization)
-        # The steam produced takes energy from the warm water
-        # Q = m_steam * h_fg (latent heat)
-        cp_water = 4.18  # kJ/kg-K
-        T_flash = states.get('T_flash', 18.0)
-        T_flash_val = T_flash[0] if hasattr(T_flash, '__getitem__') else T_flash
-        h_fg_flash = 2500 - 2.4 * T_flash_val  # Approximate latent heat
-        Q_evap_flash = m_steam * h_fg_flash
-
-        # Total condenser load (both cycles)
-        Q_cond_NH3 = m_NH3 * (states['h_1'] - states['h_4'])
-
-        # Flash steam condensation
-        # Steam condenses from state 8 to saturated liquid
-        # The heat released is approximately the enthalpy difference
-        # Since state 8 is already two-phase, we calculate the heat to condense it to liquid
-        Q_cond_steam = m_steam * states['h_8']  # Heat released when condensing
-
-        Q_cond_total = Q_cond_NH3 + Q_cond_steam
-
-        return Q_evap_closed, Q_evap_flash, Q_cond_total
+    def calculate_pump_power(self, m_fluid, states, inputs):
+        """Working-fluid pump and vacuum-system power [kW, positive] for a closed-loop flow ``m_fluid``."""
+        p_flash = inputs.get('hybrid_secondary_boost', self.secondary_boost) * m_fluid * (states['h_3'] - states['h_4'])
+        p_vacuum = inputs.get('vacuum_pump_factor', self.vacuum_pump_factor) * p_flash
+        return super().calculate_pump_power(m_fluid, states, inputs) + p_vacuum
 
 
 def get_thermodynamic_cycle(cycle_type='rankine_closed', working_fluid=None, **kwargs):
     """
-    Factory function to get a thermodynamic cycle instance
+    Thermodynamic cycle by name.
 
     Args:
-        cycle_type: Type of cycle ('rankine_closed', 'rankine_open', 'rankine_hybrid', 'kalina', 'uehara')
-        working_fluid: WorkingFluid instance (required for closed cycles)
-        **kwargs: Additional cycle-specific parameters
+        cycle_type: 'rankine_closed', 'rankine_open', 'rankine_hybrid', 'kalina'
+            or 'uehara' (case-insensitive)
+        working_fluid: WorkingFluid, required for 'rankine_closed' and
+            'rankine_hybrid'; the other cycles ignore it
+        **kwargs: ammonia_concentration (NH3 mass fraction, default 0.95)
+            for 'kalina' and 'uehara'; anything else is ignored
 
-    Returns:
-        ThermodynamicCycle instance
+    Raises ValueError for an unknown cycle or a missing working fluid.
     """
 
     cycle_type = cycle_type.lower()
@@ -1591,87 +1102,12 @@ def get_thermodynamic_cycle(cycle_type='rankine_closed', working_fluid=None, **k
         return RankineHybridCycle(working_fluid)
 
     elif cycle_type == 'kalina':
-        # Kalina cycle creates its own NH3-H2O mixture
         concentration = kwargs.get('ammonia_concentration', 0.95)
         return KalinaCycle(concentration)
 
     elif cycle_type == 'uehara':
-        # Uehara cycle creates its own NH3-H2O mixture (like Kalina)
         concentration = kwargs.get('ammonia_concentration', 0.95)
         return UeharaCycle(concentration)
 
     else:
         raise ValueError(f"Unknown cycle type: {cycle_type}")
-
-
-if __name__ == "__main__":
-    # Test the thermodynamic cycles module
-    from working_fluids import get_working_fluid
-
-    print("Testing Thermodynamic Cycles Module\n")
-    print("="*60)
-
-    # Get ammonia working fluid
-    nh3 = get_working_fluid('ammonia', use_coolprop=True)
-
-    # Create Rankine closed cycle
-    cycle = RankineClosedCycle(nh3)
-
-    # Test conditions (similar to original OTEX)
-    T_WW_in = 26.0  # °C
-    T_CW_in = 5.0   # °C
-    T_evap = 23.0   # °C (T_WW - dT_WW - T_pinch)
-    T_cond = 8.0    # °C (T_CW + dT_CW + T_pinch)
-
-    p_evap = nh3.saturation_pressure(T_evap)
-    p_cond = nh3.saturation_pressure(T_cond)
-
-    print(f"\nTest Conditions:")
-    print(f"Evaporator: T = {T_evap}°C, P = {p_evap[0]:.3f} bar")
-    print(f"Condenser:  T = {T_cond}°C, P = {p_cond[0]:.3f} bar")
-
-    # Mock inputs similar to original code
-    inputs = {
-        'eff_isen_turb': 0.82,
-        'eff_isen_pump': 0.80,
-        'eff_pump_NH3_mech': 0.95,
-        'rho_NH3': 625,
-    }
-
-    # Calculate cycle states
-    states = cycle.calculate_cycle_states(T_evap, T_cond, p_evap, p_cond, inputs)
-
-    print(f"\nCycle States:")
-    print(f"State 1 (Condenser out): h = {states['h_1'][0]:.2f} kJ/kg, s = {states['s_1'][0]:.4f} kJ/kgK")
-    print(f"State 2 (Pump out):      h = {states['h_2'][0]:.2f} kJ/kg, s = {states['s_2'][0]:.4f} kJ/kgK")
-    print(f"State 3 (Evaporator out): h = {states['h_3'][0]:.2f} kJ/kg, s = {states['s_3'][0]:.4f} kJ/kgK")
-    print(f"State 4 (Turbine out):    h = {states['h_4'][0]:.2f} kJ/kg, s = {states['s_4'][0]:.4f} kJ/kgK")
-    print(f"Vapor quality at turbine exit: x = {states['x_4'][0]:.4f}")
-
-    # Calculate mass flow for 100 MW gross
-    p_gross = -100000  # kW
-    m_fluid = cycle.calculate_mass_flow(p_gross, states)
-    print(f"\nMass Flow Rate:")
-    print(f"m = {m_fluid[0]:.2f} kg/s for {-p_gross/1000} MW gross power")
-
-    # Calculate pump power
-    p_pump = cycle.calculate_pump_power(m_fluid, states, inputs)
-    print(f"\nPump Power:")
-    print(f"P_pump = {p_pump[0]:.2f} kW")
-
-    # Calculate heat transfer
-    Q_evap, Q_cond = cycle.calculate_heat_transfer(m_fluid, states)
-    print(f"\nHeat Transfer:")
-    print(f"Q_evap = {Q_evap[0]:.2f} kW")
-    print(f"Q_cond = {Q_cond[0]:.2f} kW")
-
-    # Calculate efficiency
-    W_net = p_gross + p_pump  # Both negative
-    eff_thermal = -W_net / Q_evap
-    print(f"\nCycle Efficiency:")
-    print(f"Thermal efficiency = {eff_thermal[0]*100:.2f}%")
-
-    print("\n" + "="*60)
-    print("Testing complete!")
-    print("\nNote: Kalina and Uehara cycles require additional implementation.")
-    print("They are provided as templates for future development.")

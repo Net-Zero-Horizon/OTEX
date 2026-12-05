@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Time-series aggregation helpers for the economics module.
+"""Yearly quantities from multi-year power time series, for the NPV LCOE.
 
 Multi-year simulations produce ``p_net`` arrays with shape
-``(n_timesteps, n_sites)`` covering several calendar years. The NPV-based
-LCOE expects per-year quantities, so this module provides the bridge
-between raw time-series output and annual cashflow inputs.
+``(n_timesteps, n_sites)`` covering several calendar years; the NPV LCOE
+works with one value per year.
 """
 
 from __future__ import annotations

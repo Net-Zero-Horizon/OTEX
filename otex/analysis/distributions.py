@@ -1,9 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Uncertainty distributions for OTEC plant parameters.
-
-Defines uncertain parameters with their nominal values and probability distributions
-for use in Monte Carlo simulations and sensitivity analyses.
+Uncertain OTEC plant parameters: nominal values and probability distributions.
 """
 
 from dataclasses import dataclass, field
@@ -15,14 +12,16 @@ from scipy import stats
 @dataclass
 class UncertainParameter:
     """
-    Defines an uncertain parameter with its distribution.
+    An uncertain parameter and its distribution.
 
     Attributes:
-        name: Parameter name (must match key in inputs dict)
-        nominal: Nominal/central value
-        distribution: Type of probability distribution
+        name: Key in the inputs dict, or one of the aliases
+            'turbine_isentropic_efficiency', 'pump_isentropic_efficiency'
+            and 'discount_rate' (which also updates 'crf')
+        nominal: Nominal value; the mode of a triangular distribution
+        distribution: 'uniform', 'normal' or 'triangular'
         bounds: For uniform/triangular: (min, max); for normal: (mean, std)
-        category: Classification for grouping parameters
+        category: Group used in exported tables
     """
     name: str
     nominal: float
@@ -31,7 +30,7 @@ class UncertainParameter:
     category: Literal['thermodynamic', 'economic', 'efficiency'] = 'thermodynamic'
 
     def __post_init__(self):
-        """Validate parameter configuration."""
+        """Raise ValueError if the bounds do not fit the distribution."""
         if self.distribution == 'uniform':
             if self.bounds[0] >= self.bounds[1]:
                 raise ValueError(
@@ -50,14 +49,7 @@ class UncertainParameter:
 
     def sample(self, n: int, rng: Optional[np.random.Generator] = None) -> np.ndarray:
         """
-        Generate n samples from this parameter's distribution.
-
-        Args:
-            n: Number of samples
-            rng: Random number generator (optional)
-
-        Returns:
-            Array of n samples
+        Draw n random samples; ``rng`` defaults to an unseeded generator.
         """
         if rng is None:
             rng = np.random.default_rng()
@@ -70,7 +62,6 @@ class UncertainParameter:
         elif self.distribution == 'triangular':
             left, right = self.bounds
             mode = self.nominal
-            # Clip mode to be within bounds
             mode = np.clip(mode, left, right)
             return rng.triangular(left, mode, right, n)
         else:
@@ -78,13 +69,7 @@ class UncertainParameter:
 
     def ppf(self, q: np.ndarray) -> np.ndarray:
         """
-        Percent point function (inverse CDF) for use with LHS.
-
-        Args:
-            q: Quantiles in [0, 1]
-
-        Returns:
-            Values corresponding to quantiles
+        Inverse CDF at quantiles ``q`` in [0, 1], for Latin Hypercube Sampling.
         """
         if self.distribution == 'uniform':
             return stats.uniform.ppf(
@@ -96,22 +81,23 @@ class UncertainParameter:
         elif self.distribution == 'triangular':
             left, right = self.bounds
             mode = np.clip(self.nominal, left, right)
-            # scipy triangular uses c = (mode - left) / (right - left)
             c = (mode - left) / (right - left) if right != left else 0.5
             return stats.triang.ppf(q, c, loc=left, scale=right - left)
         else:
             raise ValueError(f"Unknown distribution: {self.distribution}")
 
 
-def get_default_parameters() -> List[UncertainParameter]:
+def get_default_parameters(cycle_type: str = 'rankine_closed') -> List[UncertainParameter]:
     """
-    Return the default set of uncertain parameters for OTEC uncertainty analysis.
+    Default uncertain parameters: efficiencies, heat-exchanger U and seawater
+    loss, cost factors, discount rate, and for the flash cycles
+    ('rankine_open', 'rankine_hybrid') the vacuum-system power.
 
-    Returns:
-        List of UncertainParameter objects with default configurations
+    The heat-exchanger and vacuum ranges span the measurements in
+    docs/validation.md, with OTEX's default as the mode.
     """
-    return [
-        # Efficiency parameters (normal distributions centered on nominal)
+    parameters = [
+        # Efficiencies: normal, centred on nominal
         UncertainParameter(
             name='turbine_isentropic_efficiency',
             nominal=0.82,
@@ -127,23 +113,32 @@ def get_default_parameters() -> List[UncertainParameter]:
             category='efficiency'
         ),
 
-        # Heat transfer coefficients (uniform ±10%)
+        # Seawater units at their design velocity: OTEC-1 shell-and-tube
+        # (low U, K_L about 10) to the best Saga plate at 1 m/s (U 5.6, K_L 128),
+        # Makai's thin-foil condenser reaching 4.2.
         UncertainParameter(
             name='U_evap',
             nominal=4.5,
-            distribution='uniform',
-            bounds=(4.05, 4.95),  # ±10%
+            distribution='triangular',
+            bounds=(2.8, 5.6),
             category='thermodynamic'
         ),
         UncertainParameter(
             name='U_cond',
             nominal=3.5,
-            distribution='uniform',
-            bounds=(3.15, 3.85),  # ±10%
+            distribution='triangular',
+            bounds=(1.8, 4.2),
+            category='thermodynamic'
+        ),
+        UncertainParameter(
+            name='K_L',
+            nominal=30.0,
+            distribution='triangular',
+            bounds=(10.0, 130.0),
             category='thermodynamic'
         ),
 
-        # CAPEX cost factors (uniform, asymmetric upward bias for uncertainty)
+        # CAPEX cost factors (uniform, skewed upward)
         UncertainParameter(
             name='capex_turbine_factor',
             nominal=1.0,
@@ -182,7 +177,7 @@ def get_default_parameters() -> List[UncertainParameter]:
             category='economic'
         ),
 
-        # Discount rate (uniform, wide range for economic scenarios)
+        # Discount rate (uniform, wide range)
         UncertainParameter(
             name='discount_rate',
             nominal=0.10,
@@ -191,6 +186,16 @@ def get_default_parameters() -> List[UncertainParameter]:
             category='economic'
         ),
     ]
+    if cycle_type in ('rankine_open', 'rankine_hybrid'):
+        # Up to the 17 % the NELHA plant drew with direct-contact condensation.
+        parameters.append(UncertainParameter(
+            name='vacuum_pump_factor',
+            nominal=0.05,
+            distribution='triangular',
+            bounds=(0.035, 0.17),
+            category='thermodynamic'
+        ))
+    return parameters
 
 
 @dataclass
@@ -199,11 +204,11 @@ class UncertaintyConfig:
     Configuration for uncertainty analysis.
 
     Attributes:
-        parameters: List of uncertain parameters (uses defaults if not specified)
+        parameters: Uncertain parameters (default: get_default_parameters())
         n_samples: Number of Monte Carlo samples
-        seed: Random seed for reproducibility
-        parallel: Whether to use parallel processing
-        n_workers: Number of parallel workers (None = auto)
+        seed: Random seed
+        parallel: Use a process pool
+        n_workers: Number of parallel workers (None = one per CPU)
     """
     parameters: List[UncertainParameter] = field(default_factory=get_default_parameters)
     n_samples: int = 1000
@@ -220,35 +225,3 @@ class UncertaintyConfig:
     def parameter_names(self) -> List[str]:
         """List of parameter names."""
         return [p.name for p in self.parameters]
-
-    def get_bounds_array(self) -> np.ndarray:
-        """
-        Get parameter bounds as 2D array for SALib.
-
-        Returns:
-            Array of shape (n_params, 2) with [min, max] for each parameter
-        """
-        bounds = np.zeros((self.n_params, 2))
-        for i, p in enumerate(self.parameters):
-            if p.distribution == 'uniform':
-                bounds[i] = [p.bounds[0], p.bounds[1]]
-            elif p.distribution == 'normal':
-                # Use ±3 sigma as bounds for SALib
-                mean, std = p.bounds
-                bounds[i] = [mean - 3*std, mean + 3*std]
-            elif p.distribution == 'triangular':
-                bounds[i] = [p.bounds[0], p.bounds[1]]
-        return bounds
-
-    def get_problem_dict(self) -> dict:
-        """
-        Get SALib problem definition dictionary.
-
-        Returns:
-            Dictionary with 'num_vars', 'names', and 'bounds'
-        """
-        return {
-            'num_vars': self.n_params,
-            'names': self.parameter_names,
-            'bounds': self.get_bounds_array().tolist()
-        }

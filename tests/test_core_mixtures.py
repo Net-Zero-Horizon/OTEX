@@ -44,9 +44,9 @@ class TestPublishedCheckValues:
         assert volume == pytest.approx(0.02068999, rel=1e-6)
 
     def test_enthalpy_and_entropy_differences(self, mix):
-        """The manual lists h and s on another reference state, so compare
-        differences that do not depend on it: liquid of mole fraction 0.5
-        at 250 K against the mixture the 300 K state splits into."""
+        """h and s differences from 250 K liquid to the 300 K two-phase state.
+
+        The manual uses another reference state, so only differences compare."""
         z = float(_mass_fraction(0.5))
         M = float(_molar_mass(0.5))
         q, x, y = mix.flash(_kelvin(300.0), 1.0, z)
@@ -112,9 +112,7 @@ class TestPureComponents:
 
 
 class TestPressureDependence:
-    """Regression: vapour enthalpy and entropy used to depend on temperature
-    only, which gave a turbine 57 % more work than ammonia can deliver
-    (98.6 kJ/kg from 24 degC and 6.86 bar to 4.19 bar, instead of 63)."""
+    """Vapour enthalpy and entropy depend on pressure, so turbine work matches ammonia."""
 
     def test_vapour_properties_change_with_pressure(self, mix):
         assert mix.entropy_vapor(24.0, 6.0, 0.999) > mix.entropy_vapor(24.0, 9.0, 0.999) + 0.1
@@ -169,11 +167,7 @@ class TestThermodynamicConsistency:
 
     @pytest.mark.parametrize('T,x', [(24.0, 0.9), (9.0, 0.7), (40.0, 0.5)])
     def test_gibbs_energy_of_each_component_matches_across_phases(self, mix, T, x):
-        """At the bubble point the mixture Gibbs energy does not change when
-        an infinitesimal amount boils, so moving a little liquid of the
-        equilibrium vapour composition costs nothing: g_liq(x) + dg/dx (y - x)
-        equals g_vap(y) on a molar basis. Checked through the entropy
-        balance of a small flash instead of chemical potentials."""
+        """The phases are in equilibrium: a small isothermal flash changes g by v dP only."""
         p_bubble = mix.saturation_pressure(T, x)
         T_K = T + 273.15
         q, x_liq, y_vap = mix.flash(T, p_bubble * 0.999, x)

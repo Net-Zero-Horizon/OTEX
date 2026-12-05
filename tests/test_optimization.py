@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Tests for the formal design-optimisation mode (otex.optimization).
+"""Tests for the design-optimisation mode (otex.optimization).
 
-The evaluator + constraints are unit-tested against a hand-picked
-design vector at a synthetic Caribbean-like site (T_WW=28, T_CW=5).
-The full SLSQP solve is run end-to-end to confirm convergence and
-that the optimum LCOE is no worse than the starting guess.
+The evaluator and constraints are checked on hand-picked designs at a
+synthetic Caribbean-like site (T_WW=28, T_CW=5). The full solve
+(L-BFGS-B, then a pattern search) runs end to end.
 """
 
 from __future__ import annotations
@@ -58,7 +57,7 @@ class TestDesignVector:
         from otex.optimization import DEFAULT_BOUNDS
         scipy_bounds = DEFAULT_BOUNDS.as_scipy()
         assert len(scipy_bounds) == 4
-        # All bounds are (lo, hi) tuples and lo < hi (p_gross is negative).
+        # lo < hi also for p_gross, which is negative.
         for lo, hi in scipy_bounds:
             assert lo < hi
 
@@ -74,8 +73,7 @@ class TestEvaluator:
         assert res.capex_total > 0
 
     def test_evaluator_does_not_mutate_template(self, caribbean_site):
-        """Two consecutive evaluations with different p_gross must
-        produce different LCOEs — confirms the template is copied."""
+        """Evaluations work on a copy of the inputs template."""
         from otex.optimization import DesignVector, evaluate
         x1 = DesignVector(p_gross=-50_000, dT_WW=3, dT_CW=3, depth_CW=1000)
         x2 = DesignVector(p_gross=-200_000, dT_WW=3, dT_CW=3, depth_CW=1000)
@@ -83,7 +81,6 @@ class TestEvaluator:
         r1 = evaluate(x1, caribbean_site)
         r2 = evaluate(x2, caribbean_site)
         assert r1.lcoe != r2.lcoe
-        # Template still has its original p_gross.
         assert caribbean_site.inputs_template['p_gross'] == before['p_gross']
 
 
@@ -97,26 +94,57 @@ class TestConstraints:
         res = evaluate(x, caribbean_site)
         cons = evaluate_constraints(x, res, caribbean_site)
 
-        # All declared constraint keys present.
         from otex.optimization import CONSTRAINT_NAMES
         for name in CONSTRAINT_NAMES:
             assert name in cons.values
 
-        # Default Caribbean design should have all hard constraints
-        # satisfied (negative g_i values).
+        # Every hard constraint holds (g_i <= 0).
         assert cons.max_violation == 0.0
         assert cons.feasible
 
     def test_pinch_violation_when_dT_too_large(self, caribbean_site):
-        """dT_WW + dT_CW > available ΔT must trigger g_dT_total > 0."""
+        """Drops larger than the available temperature difference violate g_dT_total."""
         from otex.optimization import (
             DesignVector, evaluate, evaluate_constraints,
         )
-        # ΔT = 23 K; ask for 15 + 10 = 25 K of dT consumption — infeasible.
+        # The site offers 23 K; the drops ask for 25 K.
         x = DesignVector(p_gross=-100_000, dT_WW=15.0, dT_CW=10.0, depth_CW=1000.0)
         res = evaluate(x, caribbean_site)
         cons = evaluate_constraints(x, res, caribbean_site)
         assert cons.values['g_dT_total'] > 0
+
+    def test_intake_below_the_seabed_violates_the_site_depth(self, caribbean_site):
+        from dataclasses import replace
+        from otex.optimization import DesignVector, evaluate, evaluate_constraints
+        site = replace(caribbean_site, water_depth=800.0)
+        x = DesignVector(p_gross=-100_000, dT_WW=3.0, dT_CW=3.0, depth_CW=1000.0)
+        cons = evaluate_constraints(x, evaluate(x, site), site)
+        assert cons.values['g_depth_site'] == pytest.approx(200.0)
+        assert evaluate_constraints(x, evaluate(x, caribbean_site), caribbean_site).values['g_depth_site'] == 0.0
+
+
+class TestDefaultStart:
+    """The solver starts at the plant size of the tightest user cap."""
+
+    @pytest.mark.parametrize('cap, p_gross_kW', [
+        (dict(max_p_gross_MW=50), -50_000),
+        (dict(max_p_gross_MW=50, max_p_net_MW=60), -50_000),
+        (dict(max_p_net_MW=30), -50_000),
+        (dict(max_aep_MWh=8760 * 0.914 * 30), -50_000),
+        (dict(max_capex_MUSD=400), -50_000),
+    ])
+    def test_start_at_the_tightest_cap(self, caribbean_site, cap, p_gross_kW):
+        from otex.optimization import DEFAULT_BOUNDS, UserConstraints
+        from otex.optimization.optimize import _default_x0
+        x0 = _default_x0(DEFAULT_BOUNDS, caribbean_site, UserConstraints(**cap))
+        assert x0[0] == pytest.approx(p_gross_kW, rel=1e-3)
+
+    def test_start_above_the_seabed(self, caribbean_site):
+        from dataclasses import replace
+        from otex.optimization import DEFAULT_BOUNDS
+        from otex.optimization.optimize import _default_x0
+        x0 = _default_x0(DEFAULT_BOUNDS, replace(caribbean_site, water_depth=800.0))
+        assert x0[3] == 800.0
 
 
 class TestPinchConstraints:
@@ -143,9 +171,7 @@ class TestPinchConstraints:
 
     @pytest.mark.parametrize('cycle_type', ['kalina', 'uehara'])
     def test_mixture_separator_above_the_warm_water_outlet_is_feasible(self, cycle_type):
-        """Regression: the constraint assumed an isothermal evaporator and
-        rejected every mixture design, whose separator sits above the
-        warm-water outlet by design."""
+        """A mixture separator above the warm-water outlet is feasible when the pinch holds."""
         inputs, result, cons = self._evaluate(cycle_type)
         assert result.T_evap > 28.0 - 3.0
         assert result.pinch_evap >= inputs['T_pinch_WW'] - 1e-9
@@ -158,7 +184,7 @@ class TestPinchConstraints:
 class TestObjective:
 
     def test_objective_value_increases_with_violation(self, caribbean_site):
-        """A clearly infeasible x must have higher J than a feasible one."""
+        """An infeasible design scores a higher objective than a feasible one."""
         from otex.optimization import DesignVector, build_objective
         J = build_objective(caribbean_site)
 
@@ -173,25 +199,17 @@ class TestOptimizeSite:
         from otex.optimization import (
             DesignVector, evaluate, optimize_site,
         )
-        # LCOE at a sensible starting point.
         x0 = DesignVector(p_gross=-100_000, dT_WW=3.0, dT_CW=3.0, depth_CW=1000.0)
         lcoe_start = evaluate(x0, caribbean_site).lcoe
 
         result = optimize_site(caribbean_site, x0=x0.as_array())
-        # L-BFGS-B should converge in fewer than the configured max iter.
         assert result.success
-        # The optimum must be at least as good as the starting LCOE
-        # (penalty method shouldn't make it strictly worse).
         assert result.lcoe <= lcoe_start + 1e-6
-        # The optimum must be approximately feasible (penalty-method
-        # tolerance is loose, but well within reason).
+        # The penalty method may leave a small violation.
         assert result.max_violation < 0.1
 
     def test_pure_fluid_objective_has_no_steps(self, caribbean_site):
-        """Regression: the evaporating and condensing temperatures of a
-        pure fluid were rounded to 0.1 K, which left the pinch up to
-        0.05 K short and made the LCOE a staircase that stopped L-BFGS-B
-        at the 6 K corner (15.73 instead of 15.08 ct/kWh with CoolProp)."""
+        """Pure-fluid temperatures are not rounded, so the LCOE is smooth in dT_WW."""
         from otex.optimization import DesignVector, evaluate
         from otex.optimization.constraints import evaluate_constraints
 
@@ -206,8 +224,7 @@ class TestOptimizeSite:
         assert lcoe[2] - lcoe[1] == pytest.approx(lcoe[1] - lcoe[0], rel=0.05)
 
     def test_pattern_search_moves_past_the_steps_of_a_mixture(self):
-        """Kalina places its separator on a 0.1 K grid, so its LCOE has
-        steps; L-BFGS-B stopped 2 % short of the optimum on them."""
+        """The pattern search passes the LCOE steps of Kalina's 0.1 K separator grid."""
         import itertools
         from otex.optimization import DesignVector, SiteContext, optimize_site
         from otex.optimization.objective import build_objective
@@ -231,12 +248,10 @@ class TestOptimizeSite:
 
 
 class TestUserConstraints:
-    """Path B — exogenous user-imposed caps generate interior optima."""
+    """User-imposed caps give interior optima."""
 
     def test_no_user_constraint_hits_upper_box_bound(self, caribbean_site):
-        """Without any user cap, the LCOE function is monotone in
-        ``p_gross`` (economies of scale dominate over OTEX's modelled
-        range), so the optimum walks to the upper box bound."""
+        """Without a cap the optimum runs to the largest plant, as LCOE falls with size."""
         from otex.optimization import (
             Bounds, UserConstraints, optimize_site,
         )
@@ -244,7 +259,7 @@ class TestUserConstraints:
                         dT_CW=(1, 6), depth_CW=(600, 3000))
         r = optimize_site(caribbean_site, bounds=bounds,
                            user_constraints=UserConstraints())
-        # |p_gross_opt| should be very close to the upper bound (500 MW)
+        # Within 10 % of the 500 MW bound.
         assert abs(r.x.p_gross) > 450_000
 
     def test_max_p_gross_respected(self, caribbean_site):
@@ -258,7 +273,7 @@ class TestUserConstraints:
                            user_constraints=UserConstraints(
                                max_p_gross_MW=cap_MW,
                            ))
-        # Optimum should sit on the user cap (within 2 %).
+        # At most 2 % above the cap.
         assert abs(r.x.p_gross / 1000.0) <= cap_MW * 1.02
         assert r.feasible
 
@@ -291,8 +306,7 @@ class TestUserConstraints:
         assert r.feasible
 
     def test_tighter_cap_yields_higher_lcoe(self, caribbean_site):
-        """Tightening the user cap should monotonically raise LCOE
-        (less plant size → diseconomies of scale → costlier per kWh)."""
+        """A tighter size cap gives a higher LCOE."""
         from otex.optimization import (
             Bounds, UserConstraints, optimize_site,
         )

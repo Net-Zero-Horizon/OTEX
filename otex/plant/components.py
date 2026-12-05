@@ -14,9 +14,8 @@ Created on Mon Feb 27 10:34:18 2023
 """
 
 import numpy as np
-from .utils import (pressure_drop, _mixture_cycle, evaporator_heat, condenser_heat,
-                    pure_fluid_saturation_pressure, mixture_enthalpies, mixture_cycle_type,
-                    seawater_pump_efficiency)
+from .utils import (_mixture_cycle, evaporator_heat, condenser_heat,
+                    pure_fluid_saturation_pressure, mixture_enthalpies, mixture_cycle_type)
 from .heat_exchangers import Profile, duty_for_area, flow_for_area
 
 def pressure_regulation(T_water_profiles,otec_plant_nom,inputs,HX):
@@ -113,11 +112,6 @@ def heat_exchanger_regulation(evap_profile,cond_profile,enthalpies_ts,T_WW_profi
     (:func:`~otex.plant.heat_exchangers.flow_for_area`, with the
     heat-transfer coefficient following the flow). Both exchangers
     transfer exactly what the working fluid takes in and gives off.
-
-    This replaces the effectiveness-NTU regulation of pyOTEC, which ran
-    the evaporator-limited hours at the design turbine flow (more power
-    than the evaporator could supply) and the condenser-limited hours at
-    the design warm-water flow with less heat than that flow gives off.
     """
     cp = inputs['cp_water']
     shape = np.broadcast_shapes(np.shape(T_WW_profiles),np.shape(T_CW_profiles),evap_profile.shape)
@@ -159,20 +153,3 @@ def heat_exchanger_regulation(evap_profile,cond_profile,enthalpies_ts,T_WW_profi
 
     return {'m_NH3': m_NH3, 'm_WW': m_WW, 'T_WW_out': T_WW_out, 'Q_evap': Q_evap,
             'm_CW': m_CW, 'T_CW_out': T_CW_out, 'Q_cond': Q_cond}
-
-def seawater_pipes_operation(otec_plant_nom,inputs,m_water_ts,t_water_in,rho_water,length,A_pipes,d_pipes,roughness_pipe,K_L,u_HX):
-    
-    V_water_ts = m_water_ts/rho_water
-    u_water_ts = V_water_ts/A_pipes
-    
-    u_HX_ts = u_water_ts/2
-    
-    p_drop_ts = pressure_drop(t_water_in,u_water_ts,d_pipes,rho_water,roughness_pipe,length,K_L,u_HX_ts)
-    
-    # The efficiencies sizing used: this read only ``eff_hyd`` / ``eff_el``,
-    # so overriding ``eff_sw_pump_*`` changed the design pumps alone.
-    eff_hyd,eff_el = seawater_pump_efficiency(inputs)
-    p_pump_ts = m_water_ts/rho_water*p_drop_ts/eff_hyd/eff_el
-    
-    return p_drop_ts,p_pump_ts
-    

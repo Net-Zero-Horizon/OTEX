@@ -1,9 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-CLI for OTEC Uncertainty Analysis.
-
-Run Monte Carlo, Sobol, or Tornado analysis from the command line.
+``otex-uncertainty`` CLI: Monte Carlo, Sobol or tornado analysis of one plant.
 
 Examples::
 
@@ -21,10 +19,8 @@ Examples::
 """
 
 import argparse
-import sys
 from pathlib import Path
 
-import numpy as np
 import matplotlib.pyplot as plt
 
 
@@ -42,18 +38,15 @@ Examples:
         '''
     )
 
-    # Required parameters
     parser.add_argument('--T_WW', type=float, required=True,
                         help='Warm water temperature (°C)')
     parser.add_argument('--T_CW', type=float, required=True,
                         help='Cold water temperature (°C)')
 
-    # Analysis method
     parser.add_argument('--method', type=str, default='monte-carlo',
                         choices=['monte-carlo', 'sobol', 'tornado', 'all'],
                         help='Analysis method (default: monte-carlo)')
 
-    # Optional parameters
     parser.add_argument('--samples', type=int, default=1000,
                         help='Number of samples (default: 1000)')
     parser.add_argument('--seed', type=int, default=42,
@@ -67,7 +60,6 @@ Examples:
                         choices=['lcoe', 'net_power', 'capex'],
                         help='Output variable to analyze (default: lcoe)')
 
-    # Output options
     parser.add_argument('--save-plots', action='store_true',
                         help='Save plots to files')
     parser.add_argument('--output-dir', type=str, default='.',
@@ -79,13 +71,11 @@ Examples:
 
     args = parser.parse_args()
 
-    # Validate temperature difference
     delta_T = args.T_WW - args.T_CW
     if delta_T < 15:
         print(f"Warning: Temperature difference ({delta_T:.1f}°C) is low for OTEC.")
         print("Typical values are 20-25°C.")
 
-    # Import analysis modules
     from otex.analysis import (
         MonteCarloAnalysis, UncertaintyConfig,
         SobolAnalysis, TornadoAnalysis,
@@ -101,7 +91,6 @@ Examples:
     tornado_results = None
     sobol_results = None
 
-    # Monte Carlo Analysis
     if args.method in ('monte-carlo', 'all'):
         print(f"\n{'='*60}")
         print("MONTE CARLO ANALYSIS")
@@ -145,7 +134,6 @@ Examples:
             plt.close(fig)
             print(f"  Saved: mc_histogram_{args.output}.png")
 
-    # Tornado Analysis
     if args.method in ('tornado', 'all'):
         print(f"\n{'='*60}")
         print("TORNADO ANALYSIS")
@@ -173,7 +161,6 @@ Examples:
             plt.close(fig)
             print(f"  Saved: tornado_{args.output}.png")
 
-    # Sobol Analysis
     if args.method in ('sobol', 'all'):
         print(f"\n{'='*60}")
         print("SOBOL SENSITIVITY ANALYSIS")
@@ -210,7 +197,6 @@ Examples:
             print("SALib not installed. Skipping Sobol analysis.")
             print("Install with: pip install otex[uncertainty]")
 
-    # Summary figure for 'all' method
     if args.method == 'all' and args.save_plots:
         if mc_results is not None and tornado_results is not None:
             fig = create_summary_figure(

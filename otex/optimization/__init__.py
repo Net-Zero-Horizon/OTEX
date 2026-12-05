@@ -1,21 +1,19 @@
 # -*- coding: utf-8 -*-
-"""OTEX formal design-optimization mode.
+"""Per-site design optimisation.
 
-The package wraps the existing forward simulation pipeline
-(``otec_sizing`` + ``capex_opex_lcoe``) inside a continuous
-non-linear program that minimises LCOE plus quadratic penalties on
-physical/technical constraint violations. Categorical design
-choices (cycle type, working fluid, installation type) are taken as
-**exogenous** — the user picks them and runs the optimisation;
-comparing alternatives means running it several times.
+Minimises LCOE from the forward pipeline (``otec_sizing`` +
+``capex_opex_lcoe``) plus quadratic penalties on physical and technical
+constraint violations, over four continuous design variables. Cycle
+type, working fluid and installation type are fixed by the user; to
+compare them, run the optimisation once per configuration.
 
 Public API:
 
-* :class:`DesignVector` — the four continuous decision variables.
-* :class:`SiteContext`  — site temperatures and ``inputs`` template.
-* :func:`evaluate`      — pure function ``x → DesignResult``.
-* :func:`optimize_site` — local NLP solve for a single site.
-* :func:`run_regional_optimization` — loop over every site in a region.
+* :class:`DesignVector`: the four continuous decision variables.
+* :class:`SiteContext`: site temperatures and ``inputs`` template.
+* :func:`evaluate`: ``x -> DesignResult``, without side effects.
+* :func:`optimize_site`: local NLP solve for a single site.
+* :func:`run_regional_optimization`: every site in a region.
 """
 
 from .design_vector import DesignVector, DEFAULT_BOUNDS, Bounds

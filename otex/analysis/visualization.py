@@ -1,12 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Visualization functions for OTEC uncertainty analysis.
-
-Provides plotting functions for:
-- Histograms with statistics
-- Tornado diagrams
-- Sobol sensitivity bar charts
-- Scatter matrices
+Plots of Monte Carlo, tornado and Sobol results.
 """
 
 from typing import Optional, List, Tuple
@@ -29,19 +23,12 @@ def plot_histogram(
     alpha: float = 0.7
 ) -> Axes:
     """
-    Plot histogram of output variable with statistics.
+    Histogram of an output over the non-NaN runs.
 
     Args:
-        results: UncertaintyResults from Monte Carlo analysis
-        output: Output variable to plot ('lcoe', 'net_power', 'capex', 'opex')
-        ax: Matplotlib axes (creates new figure if None)
-        bins: Number of histogram bins
-        show_stats: Whether to show mean and percentile lines
-        color: Histogram color
-        alpha: Histogram transparency
-
-    Returns:
-        Matplotlib axes
+        output: 'lcoe', 'net_power', 'capex' or 'opex'
+        ax: Axes to draw on; a new figure if None
+        show_stats: Draw the mean and the P5 and P95 lines
     """
     if ax is None:
         fig, ax = plt.subplots(figsize=(10, 6))
@@ -49,10 +36,8 @@ def plot_histogram(
     values = getattr(results, output)
     valid = values[~np.isnan(values)]
 
-    # Plot histogram
     ax.hist(valid, bins=bins, color=color, alpha=alpha, edgecolor='white')
 
-    # Labels
     labels = {
         'lcoe': 'LCOE (ct/kWh)',
         'net_power': 'Net Power (kW)',
@@ -85,45 +70,36 @@ def plot_tornado(
     show_baseline: bool = True
 ) -> Axes:
     """
-    Plot tornado diagram showing parameter sensitivity.
+    Tornado diagram: change of the output from baseline at each parameter's
+    low and high value.
 
     Args:
-        results: TornadoResults from tornado analysis
-        ax: Matplotlib axes (creates new figure if None)
-        top_n: Number of top parameters to show
-        color_low: Color for low-side bars
-        color_high: Color for high-side bars
-        show_baseline: Whether to show baseline value line
-
-    Returns:
-        Matplotlib axes
+        ax: Axes to draw on; a new figure if None
+        top_n: Number of parameters to show, by largest swing
+        show_baseline: Draw a line at zero change
     """
     if ax is None:
         fig, ax = plt.subplots(figsize=(12, 8))
 
-    # Get ranking and limit to top_n
     ranking = results.get_ranking()[:top_n]
     param_names = [r[0] for r in ranking]
 
-    # Find indices of ranked parameters
     indices = [results.parameter_names.index(name) for name in param_names]
 
     low_vals = results.low_values[indices]
     high_vals = results.high_values[indices]
     baseline = results.baseline
 
-    # Reverse for top-to-bottom display
+    # barh draws bottom-up; reverse to put the largest at the top
     param_names = param_names[::-1]
     low_vals = low_vals[::-1]
     high_vals = high_vals[::-1]
 
     y_pos = np.arange(len(param_names))
 
-    # Calculate deltas from baseline
     low_delta = low_vals - baseline
     high_delta = high_vals - baseline
 
-    # Plot bars
     ax.barh(y_pos, low_delta, height=0.6, color=color_low, label='Low value')
     ax.barh(y_pos, high_delta, height=0.6, color=color_high, label='High value', left=0)
 
@@ -136,7 +112,6 @@ def plot_tornado(
     ax.set_title('Tornado Diagram: Parameter Sensitivity')
     ax.legend(loc='best')
 
-    # Add grid
     ax.grid(axis='x', alpha=0.3)
 
     return ax
@@ -152,24 +127,17 @@ def plot_sobol_indices(
     color_ST: str = '#9b59b6'
 ) -> Axes:
     """
-    Plot Sobol sensitivity indices as horizontal bars.
+    Sobol indices as horizontal bars.
 
     Args:
-        results: SobolResults from Sobol analysis
-        ax: Matplotlib axes (creates new figure if None)
-        top_n: Number of top parameters to show
-        show_S1: Whether to show first-order indices
-        show_ST: Whether to show total-order indices
-        color_S1: Color for S1 bars
-        color_ST: Color for ST bars
-
-    Returns:
-        Matplotlib axes
+        ax: Axes to draw on; a new figure if None
+        top_n: Number of parameters to show, by largest ST
+        show_S1: Draw first-order indices
+        show_ST: Draw total-order indices (always drawn if show_S1 is False)
     """
     if ax is None:
         fig, ax = plt.subplots(figsize=(10, 8))
 
-    # Sort by ST
     ranking = results.get_ranking('ST')[:top_n]
     param_names = [r[0] for r in ranking]
     indices = [results.parameter_names.index(name) for name in param_names]
@@ -177,7 +145,7 @@ def plot_sobol_indices(
     S1 = results.S1[indices]
     ST = results.ST[indices]
 
-    # Reverse for top-to-bottom display
+    # barh draws bottom-up; reverse to put the largest at the top
     param_names = param_names[::-1]
     S1 = S1[::-1]
     ST = ST[::-1]
@@ -214,19 +182,12 @@ def plot_scatter_matrix(
     s: int = 10
 ) -> Figure:
     """
-    Plot scatter matrix of parameters vs output.
+    One scatter plot per parameter against the output, stacked in a column.
 
     Args:
-        results: UncertaintyResults from Monte Carlo analysis
-        output: Output variable to plot against
-        params: List of parameter names to include (uses top by correlation if None)
-        max_params: Maximum number of parameters to show
-        figsize: Figure size
-        alpha: Point transparency
-        s: Point size
-
-    Returns:
-        Matplotlib figure
+        params: Parameter names to plot; if None, the ``max_params`` with
+            the largest absolute Spearman correlation
+        s: Marker size
     """
     from scipy.stats import spearmanr
 
@@ -237,9 +198,7 @@ def plot_scatter_matrix(
 
     param_names = results.parameter_names
 
-    # Select parameters
     if params is None:
-        # Compute correlations and select top
         correlations = []
         for i, name in enumerate(param_names):
             corr, _ = spearmanr(samples[:, i], out_valid)
@@ -260,7 +219,6 @@ def plot_scatter_matrix(
         ax.set_xlabel(param)
         ax.set_ylabel(output.upper())
 
-        # Add correlation
         corr, _ = spearmanr(samples[:, idx], out_valid)
         ax.set_title(f'{param} vs {output.upper()} (r = {corr:.3f})')
 
@@ -276,17 +234,11 @@ def plot_cumulative_distribution(
     show_percentiles: bool = True
 ) -> Axes:
     """
-    Plot cumulative distribution function (CDF) of output.
+    Empirical CDF of an output over the non-NaN runs.
 
     Args:
-        results: UncertaintyResults from Monte Carlo analysis
-        output: Output variable to plot
-        ax: Matplotlib axes (creates new figure if None)
-        color: Line color
-        show_percentiles: Whether to show P10, P50, P90 lines
-
-    Returns:
-        Matplotlib axes
+        ax: Axes to draw on; a new figure if None
+        show_percentiles: Draw the P10, P50 and P90 lines
     """
     if ax is None:
         fig, ax = plt.subplots(figsize=(10, 6))
@@ -330,17 +282,12 @@ def plot_comparison(
     kind: str = 'boxplot'
 ) -> Axes:
     """
-    Compare distributions from multiple analyses.
+    Compare an output across several Monte Carlo results.
 
     Args:
-        results_list: List of UncertaintyResults to compare
-        labels: Labels for each result set
-        output: Output variable to compare
-        ax: Matplotlib axes (creates new figure if None)
-        kind: 'boxplot' or 'violin'
-
-    Returns:
-        Matplotlib axes
+        labels: One label per result
+        ax: Axes to draw on; a new figure if None
+        kind: 'boxplot'; any other value draws violins
     """
     if ax is None:
         fig, ax = plt.subplots(figsize=(10, 6))
@@ -357,7 +304,7 @@ def plot_comparison(
         for patch, color in zip(bp['boxes'], colors):
             patch.set_facecolor(color)
     else:
-        parts = ax.violinplot(data, showmeans=True, showmedians=True)
+        ax.violinplot(data, showmeans=True, showmedians=True)
         ax.set_xticks(range(1, len(labels) + 1))
         ax.set_xticklabels(labels)
 
@@ -382,31 +329,16 @@ def create_summary_figure(
     figsize: Tuple[int, int] = (16, 12)
 ) -> Figure:
     """
-    Create a summary figure with multiple plots.
-
-    Args:
-        mc_results: Monte Carlo results
-        tornado_results: Tornado analysis results
-        sobol_results: Sobol analysis results (optional)
-        output: Output variable
-        figsize: Figure size
-
-    Returns:
-        Matplotlib figure
+    2x2 figure: histogram, CDF, tornado, and Sobol indices if given.
     """
-    n_plots = 3 if sobol_results is not None else 2
     fig, axes = plt.subplots(2, 2, figsize=figsize)
 
-    # Histogram
     plot_histogram(mc_results, output=output, ax=axes[0, 0])
 
-    # CDF
     plot_cumulative_distribution(mc_results, output=output, ax=axes[0, 1])
 
-    # Tornado
     plot_tornado(tornado_results, ax=axes[1, 0])
 
-    # Sobol or empty
     if sobol_results is not None:
         plot_sobol_indices(sobol_results, ax=axes[1, 1])
     else:

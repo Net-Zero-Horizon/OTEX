@@ -14,20 +14,18 @@ Created on Tue Apr 27 11:16:02 2021
 """
 
 import numpy as np
-from .utils import (saturation_pressures_and_temperatures, enthalpies_entropies, pressure_drop,
+from .utils import (saturation_pressures_and_temperatures, enthalpies_entropies,
                     working_fluid_pump_power, evaporator_heat, condenser_heat,
                     secondary_power_factor, vacuum_pump_power, _mixture_cycle,
-                    mixture_design, mixture_enthalpies, mixture_cycle_type,
-                    seawater_pump_efficiency)
+                    mixture_design, mixture_enthalpies, mixture_cycle_type)
 from .heat_exchangers import area
-from ..config import parameters_and_constants
+from .pipes import density_head, pipe_lengths, seawater_pipe_sizing
+from ..economics.costs import capex_opex_lcoe
 
 
 def ammonia_pump_sizing(p_evap,p_cond,enthalpies,inputs):
     m_NH3 = inputs['p_gross']/(enthalpies['h_4']-enthalpies['h_3']) # turbine mass flow
-    # Electrical power, as in otec_operation: the mechanical efficiency
-    # was applied only to the total, so the nominal pump power read 5 %
-    # below the operating one at the same state.
+    # Including the mechanical efficiency, as in otec_operation.
     p_pump_NH3 = working_fluid_pump_power(m_NH3,enthalpies)/inputs['eff_pump_NH3_mech']
     
     return m_NH3,p_pump_NH3
@@ -81,102 +79,6 @@ def glide_condenser_sizing(T_CW_in,del_T_CW,m_NH3,enthalpies,inputs):
                   inputs['U_cond'],'cond')
     return {'m_CW': m_CW, 'A_cond': A_cond, 'Q_cond': Q_cond}
 
-def seawater_pipe_sizing(T_in,m_water,rho,length,inputs):
-    
-    ## Load and unpack inputs to improve readibility of code below   
-    
-    rho_pipe,roughness_pipe = inputs['pipe_material']
-    length_WW, \
-    length_CW, \
-    SDR_ratio, \
-    K_L, \
-    u_pipes, \
-    u_HX, \
-    pressure_drop_nom, \
-    max_d, \
-    max_p = inputs['pipe_properties']
-    
-    # Work arrays take the shape of the inputs. They used to be flat
-    # (sized with np.size), which only matched 1-D inputs: 2-D temperatures
-    # raised IndexError / broadcast errors as soon as a second pipe pair
-    # was needed. Scalar inputs keep the (1,) work arrays np.size gave
-    # them; a 0-d shape would turn these into immutable numpy scalars.
-    shape = np.broadcast_shapes(np.shape(T_in), np.shape(m_water)) or (1,)
-
-    u_pipes = np.ones(shape,dtype=np.float64)*u_pipes
-    p_drop = np.ones(shape,dtype=np.float64)*pressure_drop_nom
-    # Defined before the loop: a nominal velocity at or below min_velocity
-    # + 0.1 m/s stops it in its first pass, which used to raise NameError.
-    pipe_pairs = np.full(shape,np.nan)
-    d_pipes = np.full(shape,np.nan)
-    thickness = np.full(shape,np.nan)
-    A_pipes = np.full(shape,np.nan)
-    num_pipes = np.full(shape,np.nan)
-    m_pipes = np.full(shape,np.nan)
-
-    max_iterations_outer = 200  # Maximum iterations for pressure drop loop
-    min_velocity = 0.1  # Minimum velocity in m/s to prevent infeasible designs
-    max_pipe_pairs = 1000
-    iteration_count_outer = 0
-
-    # Every design whose pressure drop is too high runs 0.1 m/s slower and
-    # is sized again, until none is. A design that needs more than
-    # ``max_pipe_pairs`` pipe pairs, or a velocity at or below
-    # ``min_velocity``, has no pipes (NaN) and drops out; the others go
-    # on. Both cases used to stop the iteration for every design of the
-    # call, leaving the rest with the pressure drop of the previous pass.
-    while np.any(p_drop >= max_p) and iteration_count_outer < max_iterations_outer:
-        iteration_count_outer += 1
-
-        u_pipes[p_drop >= max_p] = u_pipes[p_drop >= max_p] - 0.1
-        u_pipes[u_pipes <= min_velocity] = np.nan
-
-        u_HX = u_pipes/2
-
-        A_pipes = m_water/rho/u_pipes
-
-        # To avoid making the same calculation twice for inlet and outlet pipe, we assume that they form one single pipe
-        # with the same properties (diameter, thickness, etc.) and loading (water flow, pressure drop, etc.)
-        # Therefore, we don't count the individual inlet and outlet pipes, but the pipe pairs. Once we have the required pairs,
-        # we multiply the pairs with 2 to obtain the number of actual pipes needed.
-
-        # The fewest pairs (at least one) whose diameter is at most max_d:
-        # from just below the closed form, up by one while too wide.
-        with np.errstate(invalid='ignore',over='ignore'):
-            pipe_pairs = np.maximum(np.ceil(A_pipes*4/(np.pi*max_d**2)) - 1,1)
-            pipe_pairs[~np.isfinite(pipe_pairs) | (pipe_pairs > max_pipe_pairs)] = np.nan
-            d_pipes = np.sqrt(A_pipes*4/(np.pi*pipe_pairs))
-            while np.any(d_pipes > max_d):
-                pipe_pairs[d_pipes > max_d] = pipe_pairs[d_pipes > max_d] + 1
-                d_pipes = np.sqrt(A_pipes*4/(np.pi*pipe_pairs))
-            pipe_pairs[pipe_pairs > max_pipe_pairs] = np.nan
-            d_pipes[np.isnan(pipe_pairs)] = np.nan
-        thickness = d_pipes/SDR_ratio # adjust the thickness of the pipe based on its diameter
-
-        m_pipes = np.pi/4*((d_pipes+2*thickness)**2-d_pipes**2)*length*rho_pipe*pipe_pairs
-
-        num_pipes = pipe_pairs*2
-
-        p_drop = pressure_drop(T_in,u_pipes,d_pipes,rho,roughness_pipe,length,K_L,u_HX)
-
-    if iteration_count_outer >= max_iterations_outer:
-        print(f"    WARNING: Outer loop max iterations reached. Setting infeasible designs to NaN.")
-        p_drop[p_drop >= max_p] = np.nan
-       
-    eff_hyd,eff_el = seawater_pump_efficiency(inputs)
-    p_pump = m_water/rho*p_drop/eff_hyd/eff_el
-    
-    pipes = {
-        'd_pipes': d_pipes,
-        'num_pipes': num_pipes,
-        'm_pipes': m_pipes,
-        'A_pipes': A_pipes,
-        'p_pump': p_pump
-        }
-    
-    return pipes
-
-
 def _array_if_sequence(value):
     """Turn a list / tuple into a float array; leave arrays and scalars alone."""
     if isinstance(value, (list, tuple)):
@@ -185,19 +87,21 @@ def _array_if_sequence(value):
 
 
 def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
-        
-    # inputs = parameters_and_constants(cost_level)
+    """Design of OTEC plants of gross power ``inputs['p_gross']`` [kW, negative].
 
-    # OTEX sign convention: power leaving the plant is negative. A positive
-    # or zero p_gross used to run to completion with negative heat-exchanger
-    # areas and flows and a NaN net power.
+    ``T_WW_in`` and ``T_CW_in`` [°C] are the seawater inlet temperatures and
+    ``del_T_WW`` / ``del_T_CW`` [K] their drops through the heat exchangers.
+    The seawater pipes run at the velocities of lowest LCOE at
+    ``cost_level`` (:func:`otex.plant.pipes.seawater_pipe_sizing`); without
+    ``inputs['dist_shore']`` that choice leaves out the export cable.
+    """
+    # OTEX sign convention: power leaving the plant is negative.
     if np.any(np.asarray(inputs['p_gross']) >= 0):
         raise ValueError(
             f"p_gross must be negative (power output is negative in OTEX), "
             f"e.g. p_gross=-50000 for a 50 MW plant; got {inputs['p_gross']}."
         )
 
-    # Plain Python sequences used to fail on the first subtraction.
     T_WW_in = _array_if_sequence(T_WW_in)
     T_CW_in = _array_if_sequence(T_CW_in)
     del_T_WW = _array_if_sequence(del_T_WW)
@@ -215,11 +119,8 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
         T_evap,T_cond,p_evap,p_cond = saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs)
         enthalpies = enthalpies_entropies(p_evap,p_cond,inputs,T_evap=T_evap,T_cond=T_cond)
 
-    # Rankine Hybrid (Open-Closed): the sized primary equipment
-    # (evaporator, condenser, pumps) is that of a closed Rankine at
-    # ``p_gross``; the secondary flash-steam turbine adds
-    # ``hybrid_secondary_boost`` of the primary output to the electric
-    # output only, so CAPEX is unchanged. 1.0 for every other cycle.
+    # Rankine hybrid: the equipment is that of a closed Rankine at p_gross;
+    # the flash-steam turbine adds to the electric output only (1.0 otherwise).
     secondary = secondary_power_factor(enthalpies,inputs)
 
     m_NH3,p_pump_NH3 = ammonia_pump_sizing(p_evap,p_cond,enthalpies,inputs)
@@ -231,32 +132,41 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
         evaporator = evaporator_sizing(T_WW_in,del_T_WW,T_evap,m_NH3,enthalpies,inputs)
         condenser = condenser_sizing(T_CW_in,del_T_CW,T_cond,m_NH3,enthalpies,inputs)
     
-    pipes_WW = seawater_pipe_sizing(T_WW_in,
-                                    evaporator['m_WW'],
-                                    inputs['rho_WW'],
-                                    inputs['length_WW'],
-                                    inputs)
-    pipes_CW = seawater_pipe_sizing(T_CW_in,
-                                    condenser['m_CW'],
-                                    inputs['rho_CW'],
-                                    inputs['length_CW'],
-                                    inputs)
-    
     # Flash cycles (open, hybrid) also run a vacuum system for the gases the
     # seawater releases; zero for the others.
     p_vacuum = vacuum_pump_power(inputs['p_gross'],enthalpies,inputs)
-    p_pump_total = p_pump_NH3 + pipes_WW['p_pump'] + pipes_CW['p_pump'] + p_vacuum
+    p_gross_el = inputs['p_gross']*secondary*inputs['eff_turb_el']*inputs['eff_turb_mech']
 
-    p_net = (inputs['p_gross']*secondary*inputs['eff_turb_el']*inputs['eff_turb_mech'] + p_pump_total)*inputs['eff_trans']
+    def net_power(pipes_WW,pipes_CW):
+        p_pump_total = p_pump_NH3 + pipes_WW['p_pump'] + pipes_CW['p_pump'] + p_vacuum
+        return p_pump_total,(p_gross_el + p_pump_total)*inputs['eff_trans']
+
+    cost_inputs = inputs if 'dist_shore' in inputs else {**inputs,'dist_shore':np.zeros(1),'capex_cable_factor':0.0}
+
+    def lcoe(pipes_WW,pipes_CW):
+        p_pump_total,p_net = net_power(pipes_WW,pipes_CW)
+        plant = {'p_gross_nom':inputs['p_gross'],'p_pump_total_nom':p_pump_total,
+                 'p_net_nom':np.where(p_net < 0,p_net,np.nan),
+                 'A_evap':evaporator['A_evap'],'A_cond':condenser['A_cond'],
+                 'm_pipes_WW':pipes_WW['m_pipes'],'m_pipes_CW':pipes_CW['m_pipes']}
+        return capex_opex_lcoe(plant,cost_inputs,cost_level)[3]
+
+    # Fastest pipes first, then the cold-water and the warm-water velocity
+    # of lowest LCOE with the other pipe fixed.
+    length_WW,length_CW = pipe_lengths(inputs)
+    head_WW = density_head(T_WW_in,T_WW_in-del_T_WW,T_WW_in,inputs['length_WW_inlet'],inputs['length_WW_outlet'])
+    head_CW = density_head(T_CW_in,T_CW_in+del_T_CW,T_WW_in,inputs['length_CW_inlet'],inputs['length_CW_outlet'])
+    pipes_WW = seawater_pipe_sizing(T_WW_in,evaporator['m_WW'],inputs['rho_WW'],length_WW,inputs,head_WW)
+    pipes_CW = seawater_pipe_sizing(T_CW_in,condenser['m_CW'],inputs['rho_CW'],length_CW,inputs,head_CW,
+                                    cost=lambda pipes: lcoe(pipes_WW,pipes))
+    pipes_WW = seawater_pipe_sizing(T_WW_in,evaporator['m_WW'],inputs['rho_WW'],length_WW,inputs,head_WW,
+                                    cost=lambda pipes: lcoe(pipes,pipes_CW))
+    p_pump_total,p_net = net_power(pipes_WW,pipes_CW)
     eff_net = -p_net/evaporator['Q_evap']
     
     if np.any(p_net > 0):
-        # print('Infeasible systems detected and replaced by NaN')
         p_net = np.where(p_net > 0, np.nan, p_net)
-   
-    
-    # Pack results
-    
+
     otec_plant_nominal = {
                 'm_NH3_nom': m_NH3,
                 
@@ -267,11 +177,8 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
                 'A_evap' : evaporator['A_evap'],
                 'Q_evap_nom' : evaporator['Q_evap'],
                 
-                # p_gross_nom is the PRIMARY-cycle nameplate (drives all
-                # downstream CAPEX). The hybrid boost is captured only in
-                # p_net (electrical output including flash turbine), so
-                # CAPEX stays comparable to a plain closed Rankine and
-                # LCOE drops with the extra energy.
+                # Primary-cycle nameplate, which sets CAPEX; the hybrid's
+                # flash-steam turbine shows only in p_net_nom.
                 'p_gross_nom': np.ones(np.shape(p_net),dtype=np.float64)*inputs['p_gross'],
                 'p_net_nom': p_net,
                 'p_pump_total_nom': p_pump_total,
@@ -291,10 +198,12 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
                 'num_pipes_WW': pipes_WW['num_pipes'],
                 'm_pipes_WW': pipes_WW['m_pipes'],
                 'A_pipes_WW': pipes_WW['A_pipes'],
+                'u_pipes_WW': pipes_WW['u_pipes'],
                 'd_pipes_CW': pipes_CW['d_pipes'],
                 'num_pipes_CW': pipes_CW['num_pipes'],
                 'm_pipes_CW': pipes_CW['m_pipes'],  
                 'A_pipes_CW': pipes_CW['A_pipes'],
+                'u_pipes_CW': pipes_CW['u_pipes'],
                 
                 'h_1_nom': enthalpies['h_1'],
                 'h_2_nom': enthalpies['h_2'],

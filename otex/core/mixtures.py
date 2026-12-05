@@ -83,10 +83,6 @@ _E = (-41.733398, 0.02414, 6.702285, -0.011475, 63.608967, -62.490768,
 _X_EPS = 1e-12
 
 
-# --------------------------------------------------------------------------
-# Reduced pure-component and excess functions
-# --------------------------------------------------------------------------
-
 def _liquid(c, T, P):
     """Reduced enthalpy, entropy and volume of a pure liquid."""
     A1, A2, A3, A4 = c['A']
@@ -208,10 +204,6 @@ def _molar_mass(x):
     return x * _M_NH3 + (1 - x) * _M_H2O
 
 
-# --------------------------------------------------------------------------
-# Element-wise root finding
-# --------------------------------------------------------------------------
-
 def _find_root(fun, lo, hi, args=(), xtol=1e-11, max_iter=200, f_lo=None, f_hi=None):
     """Root of ``fun(x, *args)`` between ``lo`` and ``hi`` for every element.
 
@@ -287,10 +279,6 @@ class AmmoniaWaterMixture:
         self.R = _R  # Universal gas constant [J/mol·K]
         self.M_NH3 = _M_NH3  # Molecular weight NH3 [g/mol]
         self.M_H2O = _M_H2O  # Molecular weight H2O [g/mol]
-
-    # ----------------------------------------------------------------------
-    # Saturation
-    # ----------------------------------------------------------------------
 
     def saturation_pressure(self, T, x):
         """
@@ -436,10 +424,6 @@ class AmmoniaWaterMixture:
         T_r = self._bubble_temperature(P_r, x_liq)
         return _scalar_if(T_r * _T_B - 273.15, P, z, vapor_fraction)
 
-    # ----------------------------------------------------------------------
-    # Single-phase properties
-    # ----------------------------------------------------------------------
-
     def enthalpy_liquid(self, T, P, x):
         """
         Liquid enthalpy of NH3-H2O mixture
@@ -524,10 +508,6 @@ class AmmoniaWaterMixture:
         """
         return _scalar_if(1.0 / self._vapor_properties(T, P, y)[2], T, P, y)
 
-    # ----------------------------------------------------------------------
-    # States of known pressure, composition and entropy or enthalpy
-    # ----------------------------------------------------------------------
-
     def state_at_entropy(self, P, z, s, T_max=None):
         """
         State of a mixture of overall composition z at pressure P and entropy s
@@ -563,8 +543,6 @@ class AmmoniaWaterMixture:
             'vapor_fraction' (mass). NaN where no state exists below T_max.
         """
         return self._state_at(P, z, h, 'h', T_max)
-
-    # ==================== Private Helper Methods ====================
 
     @staticmethod
     def _reduced_T(T):
@@ -764,18 +742,3 @@ class AmmoniaWaterMixture:
         """Inverse of H2O saturation pressure (Antoine inversion) [K]."""
         A, B, C = 4.6543, 1435.264, -64.848
         return B / (A - np.log10(P_bar)) - C
-
-
-if __name__ == "__main__":
-    mixture = AmmoniaWaterMixture()
-
-    print("Ammonia-water mixture, Ibrahim & Klein (1993)\n")
-    print(f"{'NH3 [%]':<10}{'P_bubble 24 C [bar]':<22}{'T_bubble 6 bar [C]':<22}{'y at 24 C [-]':<16}")
-    for x in (0.5, 0.7, 0.9, 0.95, 0.99):
-        p = mixture.saturation_pressure(24.0, x)
-        print(f"{100 * x:<10.0f}{p:<22.3f}{mixture.saturation_temperature(6.0, x):<22.2f}"
-              f"{mixture.vapor_liquid_equilibrium(24.0, p, x):<16.5f}")
-
-    q, x_liq, y_vap = mixture.flash(24.0, 8.5, 0.9)
-    print(f"\n90 % NH3 at 24 C and 8.5 bar: {100 * q:.1f} % vapour "
-          f"({100 * y_vap:.2f} % NH3), liquid {100 * x_liq:.1f} % NH3")

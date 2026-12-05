@@ -83,7 +83,7 @@ pip install otex[uncertainty]
 Or install separately:
 
 ```bash
-pip install SALib>=1.4.0
+pip install SALib>=1.4.6
 ```
 
 ### Siting Layers (Geospatial Filtering)

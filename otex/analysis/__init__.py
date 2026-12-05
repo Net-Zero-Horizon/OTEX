@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-OTEX Uncertainty and Sensitivity Analysis Module.
+Uncertainty and sensitivity analysis.
 
-This module provides tools for:
 - Monte Carlo uncertainty propagation with Latin Hypercube Sampling
-- Global sensitivity analysis using Sobol indices
-- Local sensitivity analysis using Tornado diagrams
-- Visualization of analysis results
+- Global sensitivity analysis with Sobol indices
+- Local, one-at-a-time sensitivity for tornado diagrams
+- Plots and file export of the results
 
 Example:
     >>> from otex.analysis import (
@@ -34,20 +33,17 @@ Example:
     ...     print(f"{name}: ST={val:.3f}")
 """
 
-# Distributions and configuration
 from .distributions import (
     UncertainParameter,
     UncertaintyConfig,
     get_default_parameters,
 )
 
-# Monte Carlo analysis
 from .uncertainty import (
     MonteCarloAnalysis,
     UncertaintyResults,
 )
 
-# Sensitivity analysis
 from .sensitivity import (
     SobolAnalysis,
     SobolResults,
@@ -55,7 +51,6 @@ from .sensitivity import (
     TornadoResults,
 )
 
-# Visualization
 from .visualization import (
     plot_histogram,
     plot_tornado,
@@ -66,7 +61,6 @@ from .visualization import (
     create_summary_figure,
 )
 
-# Export
 from .export import (
     export_analysis,
     make_samples_df,

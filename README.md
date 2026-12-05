@@ -277,15 +277,17 @@ OTEX/
 │   ├── plant/              # Plant sizing and operation
 │   ├── economics/          # Cost models and LCOE
 │   ├── analysis/           # Uncertainty and sensitivity
-│   ├── data/               # Data loading (CMEMS, HYCOM, NetCDF)
+│   ├── data/               # Data loading (CMEMS, HYCOM, sites, siting)
+│   ├── optimization/       # Cost-based design optimisation
 │   └── config.py           # Configuration management
 ├── scripts/                 # CLI scripts
-│   ├── regional_analysis.py
-│   ├── global_analysis.py
-│   └── uncertainty_analysis.py
+│   ├── regional_batch.py
+│   ├── uncertainty_analysis.py
+│   ├── build_siting_layers.py
+│   ├── validation_cases.py
+│   └── warm_layer_from_woa.py
 ├── tests/                   # Test suite
-├── docs/                    # Documentation
-└── data/                    # Reference data files
+└── docs/                    # Documentation
 ```
 
 ## Configuration Options

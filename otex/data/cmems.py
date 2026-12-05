@@ -17,29 +17,23 @@ import netCDF4
 import pandas as pd
 import numpy as np
 
-# NumPy 2.0 compatibility fix for pickled data
-# Older HDF5 files may have been pickled with numpy.core (pre-2.0)
-# but NumPy 2.0+ uses numpy._core
 import sys
+# HDF5 files pickled under NumPy < 2 reference numpy.core, renamed numpy._core in NumPy 2.
 if not hasattr(np, 'core'):
     np.core = np._core
 
 import datetime
 import os
 import re
-import time as _time_module  # Avoid conflicts with numpy
-import threading
+import time as _time_module
 from collections import defaultdict
 
-# copernicusmarine is only required for ``download_data`` (the actual
-# CMEMS subset request). All the other helpers in this module — the
-# multi-year loader, data_processing, load_temperatures — work with
-# already-downloaded NetCDFs and do not need the SDK installed. Import
-# it lazily so that environments without copernicusmarine (CI, users
-# of the analysis-only path) can still import otex.data.cmems freely.
-copernicusmarine = None  # populated on first call to download_data
+from ..economics.costs import transmission_efficiency
 
-# For file locking: use fcntl on Unix/Linux, msvcrt on Windows
+# Imported on first call to download_data; the processing helpers work without it.
+copernicusmarine = None
+
+# File locking: fcntl on Unix, msvcrt on Windows.
 if sys.platform == 'win32':
     import msvcrt
     FCNTL_AVAILABLE = False
@@ -47,21 +41,21 @@ else:
     import fcntl
     FCNTL_AVAILABLE = True
 
-# Keep a reference to time.sleep to avoid numpy conflicts
 _sleep = _time_module.sleep
 _time = _time_module.time
 
-# Cross-platform file locking functions
 def lock_file(file_handle, blocking=True):
-    """Lock a file in a cross-platform way"""
+    """Take an exclusive lock on an open file.
+
+    On Windows a blocking call tries 10 times, 0.1 s apart, then raises
+    IOError.
+    """
     if FCNTL_AVAILABLE:
-        # Unix/Linux using fcntl
         if blocking:
             fcntl.flock(file_handle.fileno(), fcntl.LOCK_EX)
         else:
             fcntl.flock(file_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     else:
-        # Windows using msvcrt
         retry = 0
         max_retries = 10 if blocking else 1
         while retry < max_retries:
@@ -76,73 +70,50 @@ def lock_file(file_handle, blocking=True):
                     raise
 
 def unlock_file(file_handle):
-    """Unlock a file in a cross-platform way"""
+    """Release a lock taken with :func:`lock_file`."""
     if FCNTL_AVAILABLE:
-        # Unix/Linux using fcntl
         fcntl.flock(file_handle.fileno(), fcntl.LOCK_UN)
     else:
-        # Windows using msvcrt
         try:
             msvcrt.locking(file_handle.fileno(), msvcrt.LK_UNLCK, 1)
         except IOError:
             pass  # Already unlocked
 
-## We use seawater temperature data from CMEMS for our OTEC analysis. If the data does not exist in the work folder yet, then it is downloaded with the function
-## below. Essentially, we contact CMEMS's servers via an url created from input data like desired year, water depth, coordinates, etc, and download the data
-## after the connection to the server has been established successfully.
-
-
-
-
-def transmission_efficiency(dist_shore, threshold_AC_DC=50.0):
-    """Transmission efficiency from plant to grid for a distance to shore in km.
-
-    AC cables up to ``threshold_AC_DC`` km, DC beyond it; source: Fragoso
-    Rodrigues (2016). The selection used ``threshold_AC_DC`` while the
-    values were picked with a hardcoded 50 km, so any other threshold
-    raised a shape mismatch.
-    """
-    dist_shore = np.asarray(dist_shore, dtype=np.float64)
-    use_ac = dist_shore <= threshold_AC_DC
-    eff_trans = np.empty(np.shape(dist_shore),dtype=np.float64)
-    eff_trans[use_ac] = 0.979-1*10**-6*dist_shore[use_ac]**2-9*10**-5*dist_shore[use_ac]
-    eff_trans[~use_ac] = 0.964-8*10**-5*dist_shore[~use_ac]
-    return eff_trans
-
 
 def download_data(cost_level,inputs,studied_region,new_path):
+    """Download daily CMEMS temperature at the WW and CW inlet depths for a region.
+
+    Source: ``cmems_mod_glo_phy_my_0.083deg_P1D-m`` (version 202311),
+    variable ``thetao``. Writes one NetCDF per (depth, bbox part, year) to
+    ``new_path`` as ``T_<depth>m_<year>_<region>_<part>.nc``, which keeps each
+    request small; :func:`data_processing` groups the files by year. An existing
+    readable file is reused after
+    :func:`otex.data.cache_validation.validate_cached_file` checks it; an
+    unreadable one is deleted and downloaded again.
+
+    Returns
+    -------
+    list[str]
+        File paths, all WW files first, then CW.
+    """
     global copernicusmarine
     if copernicusmarine is None:
         import copernicusmarine as _cm
         copernicusmarine = _cm
 
-    ## Region geometry is resolved on demand from Natural Earth admin-0
-    ## boundaries (since 0.2.0). For OTEC we extend the country's tight
-    ## land bbox by an offshore buffer so the download window captures
-    ## relevant deep-water cells, mirroring how the legacy CSV bboxes
-    ## were specified.
-
     print(f"    [download_data] Resolving region: {studied_region}", flush=True)
     from otex.data.regions import resolve_region
     from otex.data.sites import _DEFAULT_OFFSHORE_BUFFER_DEG, _expand_bbox
     region = resolve_region(studied_region)
+    # Pad the land bbox with an offshore buffer so the window covers deep water.
     parts_list = [_expand_bbox(b, _DEFAULT_OFFSHORE_BUFFER_DEG) for b in region.bboxes]
     parts = len(parts_list)
     print(f"    [download_data] Resolved to {parts} bbox part(s)", flush=True)
 
-    ## OTEC uses warm surface seawater to evaporate a work fluid, while cold deep-sea water is used to condense said work fluid. We download
-    ## seawater temperature data from depths representing warm water (WW) and cold water (CW).
-
     depth_WW = inputs['length_WW_inlet']
     depth_CW = inputs['length_CW_inlet']
 
-    ## Multi-year support: download one NetCDF per (depth, part, year). The
-    ## per-year split keeps individual download payloads small enough for
-    ## the CMEMS API and matches the per-year filename pattern that
-    ## ``data_processing`` expects when it groups files by year.
-
-    # Resolve year range: prefer explicit year_start/year_end, fall back to
-    # legacy single-year inferred from date_start.
+    # Without year_start / year_end, use the year of date_start.
     year_start = inputs.get('year_start')
     year_end = inputs.get('year_end')
     if year_start is None or year_end is None:
@@ -151,8 +122,6 @@ def download_data(cost_level,inputs,studied_region,new_path):
         year_end = year_end or single_year
     years = list(range(int(year_start), int(year_end) + 1))
 
-    ## We store the filenames and their paths, so that the seawater temperature data can be accessed by OTEX later.
-
     files = []
     print(f"    [download_data] Starting download loop for depths: {depth_WW}, {depth_CW}; years: {years}", flush=True)
     for depth in [depth_WW,depth_CW]:
@@ -160,9 +129,7 @@ def download_data(cost_level,inputs,studied_region,new_path):
         for part in range(0,parts):
             print(f"    [download_data] Processing part {part+1}/{parts}", flush=True)
 
-            ## The coordinates for the download are pulled from the csv file. Alternatively, the user could define the coordinates themselves.
-
-            print(f"    [download_data] Getting coordinates...", flush=True)
+            print("    [download_data] Getting coordinates...", flush=True)
             _bbox = parts_list[part]
             north = float(_bbox.north)
             south = float(_bbox.south)
@@ -179,48 +146,40 @@ def download_data(cost_level,inputs,studied_region,new_path):
                 filename = f'T_{round(depth,0)}m_{year}_{studied_region}_{part+1}.nc'.replace(" ","_")
                 filepath = os.path.join(new_path, filename)
                 files.append(filepath)
-                # Ensure the caller's destination exists; copernicusmarine
-                # will write directly into it (no second hard-coded prefix).
                 os.makedirs(new_path, exist_ok=True)
                 print(filepath, flush=True)
-                print(f"    [download_data] Checking if file exists...", flush=True)
+                print("    [download_data] Checking if file exists...", flush=True)
 
-                # Check if file exists and is valid
                 file_is_valid = False
                 try:
                     if os.path.exists(filepath):
-                        # Try to open the file to verify it's not corrupted
                         try:
                             test_nc = netCDF4.Dataset(filepath, 'r')
                             test_nc.close()
                             file_is_valid = True
-                            print(f"    [download_data] File exists and is valid.", flush=True)
+                            print("    [download_data] File exists and is valid.", flush=True)
                         except:
-                            # File exists but is corrupted, delete it
-                            print(f"    [download_data] File exists but is corrupted, will re-download...", flush=True)
+                            print("    [download_data] File exists but is corrupted, will re-download...", flush=True)
                             try:
                                 os.remove(filepath)
                             except:
                                 pass
                             file_is_valid = False
                     else:
-                        print(f"    [download_data] File does not exist.", flush=True)
+                        print("    [download_data] File does not exist.", flush=True)
                 except Exception as e:
                     print(f"    [download_data] ERROR checking file: {e}", flush=True)
                     file_is_valid = False
 
                 if file_is_valid:
-                    # Reusing a file on its name alone silently analysed HYCOM
-                    # files, or files with another download window. Kept out
-                    # of the try above so a mismatch is reported, not treated
-                    # as a corrupted file and deleted.
+                    # The name encodes neither the data source nor the window, so
+                    # check both. Outside the try above so a mismatch raises
+                    # instead of the file being deleted as corrupted.
                     from otex.data.cache_validation import validate_cached_file
                     validate_cached_file(filepath, 'CMEMS', north, south, west, east)
                     print('File already exists and is valid. No download necessary.', flush=True)
                     continue
                 else:
-                    # Download the subset of data
-                    # Use netcdf3_compatible=True to avoid h5py/h5netcdf compatibility issues
                     try:
                         copernicusmarine.subset(
                             dataset_id = "cmems_mod_glo_phy_my_0.083deg_P1D-m",
@@ -241,8 +200,7 @@ def download_data(cost_level,inputs,studied_region,new_path):
                         )
                     except RuntimeError as e:
                         if "H5DSis_scale" in str(e):
-                            # Fallback: try with compression disabled
-                            print(f"    Warning: h5netcdf error, retrying with compression disabled...")
+                            print("    Warning: h5netcdf error, retrying with compression disabled...")
                             copernicusmarine.subset(
                                 dataset_id = "cmems_mod_glo_phy_my_0.083deg_P1D-m",
                                 dataset_version="202311",
@@ -296,27 +254,28 @@ def _year_from_filename(path: str) -> int:
 
 
 def _group_files_by_year(files):
-    """Group a flat file list into ``{year: [paths]}`` preserving input order."""
+    """Group a flat file list into ``{year: [paths]}``, years ascending, paths in input order."""
     grouped = defaultdict(list)
     for f in files:
         grouped[_year_from_filename(f)].append(f)
-    # Return as a sorted regular dict for deterministic iteration.
     return {y: grouped[y] for y in sorted(grouped)}
 
 
 def _extract_year_data(year_files, sites_dict, time_origin):
     """Read all NetCDF parts for one calendar year and return a DataFrame.
 
+    Raises ``Warning`` if a file cannot be opened.
+
     Returns
     -------
     df : pd.DataFrame
         Index = timestamps for that year, columns = "lon_lat" labels.
     coordinates, dist_shore, id_sites : np.ndarray
-        Aligned site metadata (one entry per column of df).
+        Site metadata aligned with the columns of df: coordinates has shape
+        (n, 2), dist_shore and id_sites (1, n).
     depth : int
-        Depth in metres read from the first file.
+        Depth in metres read from the files.
     """
-    # Validate every file opens cleanly.
     for f in year_files:
         try:
             netCDF4.Dataset(f, 'r').close()
@@ -332,11 +291,8 @@ def _extract_year_data(year_files, sites_dict, time_origin):
     timestamp = [time_origin + datetime.timedelta(hours=int(step)) for step in time]
     first.close()
 
-    # Accumulate matches as Python lists, then concatenate ONCE at the
-    # end. The original code did np.hstack on every match, which is
-    # O(M^2) in memory ops because each hstack reallocates the whole
-    # growing buffer. With this approach the per-file pass is O(N + M)
-    # — about 50x faster on a 200x200 grid (Indonesia / Philippines).
+    # Collect matches in lists and concatenate once; growing an array per
+    # match is quadratic.
     matched_T_columns: list = []
     matched_lon: list = []
     matched_lat: list = []
@@ -346,29 +302,17 @@ def _extract_year_data(year_files, sites_dict, time_origin):
 
     for f in year_files:
         ds = netCDF4.Dataset(f, 'r')
-        # Upcast float32 → float64 BEFORE rounding: CMEMS stores the
-        # coordinate axes as float32, and ``np.round(<float32>, 3)``
-        # returns the nearest float32 to X.XXX — which for values like
-        # 23.833 is not exactly representable, and comes back as
-        # 23.83300018310547. The (lon, lat) lookup key downstream is
-        # built with ``float(lon_val)`` which promotes that same
-        # imprecise value to float64, so the ``sites_dict`` key
-        # (built from float64 site coords via ``np.round(..., 3)``,
-        # which does round cleanly at float64 precision) can't match
-        # it. Promoting first makes the round operate at float64
-        # precision on both sides and the ~1e-7 offset disappears.
+        # Upcast before rounding: CMEMS stores coordinates as float32, and
+        # rounding in float32 gives keys like 23.83300018 that miss sites_dict.
         latitude = np.round(ds.variables['latitude'][:].astype(np.float64), 3)
         longitude = np.round(ds.variables['longitude'][:].astype(np.float64), 3)
         depth = int(ds.variables['depth'][:])
         T_water = np.asarray(ds.variables['thetao'][:], dtype=np.float64)
-        # Collapse the depth axis (typically length 1) and the spatial
-        # grid into a single (time, lat*lon) view so we can later slice
-        # all matched cells with one fancy-indexing operation.
+        # Flatten depth (length 1) and the grid so all matched cells come out
+        # in one fancy-index slice.
         T_flat = T_water.reshape(T_water.shape[0], -1)   # (time, n_lat*n_lon)
         n_lon = len(longitude)
 
-        # Membership check: still a Python pass, but with constant-time
-        # set lookups and *no* numpy reallocations along the way.
         flat_indices: list = []
         for idx_lat, lat_val in enumerate(latitude):
             for idx_lon, lon_val in enumerate(longitude):
@@ -384,7 +328,6 @@ def _extract_year_data(year_files, sites_dict, time_origin):
                 matched_ids.append(float(id_site_val))
 
         if flat_indices:
-            # Single fancy-index slice instead of one slice per cell.
             matched_T_columns.append(T_flat[:, flat_indices])
         ds.close()
 
@@ -412,11 +355,30 @@ def _extract_year_data(year_files, sites_dict, time_origin):
 
 
 def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_columns = None):
-    ## Here we convert the pandas Dataframe storing site-specific data into a numpy array
+    """Clean the temperature series at one inlet depth and cache them as HDF5.
 
+    Keeps the grid cells that match a site of ``sites_df`` (lon/lat rounded
+    to 3 decimals), stacks the years, resamples to ``inputs['t_resolution']``,
+    removes outliers and drops sites with NaN left after interpolation.
+    ``water`` is ``'WW'`` or ``'CW'``. Pass the ``nan_columns`` returned for
+    CW to drop the same sites from WW.
+
+    Writes ``T_<depth>m_<year_label>_<region>.h5`` to ``new_path`` (which
+    must end with a path separator) under a lock file, and sets
+    ``inputs['dist_shore']`` and ``inputs['eff_trans']``.
+
+    Returns
+    -------
+    tuple
+        ``(T_water_profiles, T_water_design, coordinates, id_sites,
+        timestamps, inputs, nan_columns)``. ``T_water_design`` has three
+        rows, most conservative first: min / median / max for WW,
+        max / median / min for CW. ``nan_columns`` holds the column indices
+        of the dropped sites.
+    """
     sites = np.vstack((sites_df['longitude'],sites_df['latitude'],sites_df['dist_shore'],sites_df['id'])).T
 
-    # Fast site lookup by (lon, lat). O(1) per grid point vs O(n) linear scan.
+    # Keys are float64 coordinates rounded to 3 decimals.
     sites_dict = {}
     for i in range(sites.shape[0]):
         key = (np.round(sites[i, 0], 3), np.round(sites[i, 1], 3))
@@ -424,8 +386,7 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
 
     time_origin = datetime.datetime.strptime(inputs['time_origin'], '%Y-%m-%d %H:%M:%S')
 
-    # Group input files by calendar year. Single-year runs produce one group;
-    # multi-year runs stack each year's DataFrame along the time axis.
+    # One group per calendar year; the yearly frames are stacked along time.
     files_by_year = _group_files_by_year(files)
 
     per_year_dfs = []
@@ -440,7 +401,7 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
             coordinates, dist_shore, id_sites = coords_y, dist_y, ids_y
             depth = depth_y
         else:
-            # Sanity check: same region across years must yield the same sites.
+            # Every year must yield the same sites.
             if not np.array_equal(coords_y, coordinates):
                 raise ValueError(
                     f"Site coordinates for year {year} do not match the "
@@ -451,31 +412,23 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
 
     T_water_profiles_df = pd.concat(per_year_dfs).sort_index()
     T_water_profiles = np.array(T_water_profiles_df, dtype=np.float64)
-    timestamp = T_water_profiles_df.index
-    
-    ## After obtaining the relevant CMEMS points, we calculate power transmission losses from OTEC plant offshore to the public grid onshore in kilometres.
-    
+
     eff_trans = transmission_efficiency(dist_shore, inputs['threshold_AC_DC'])
 
-    ## Some data might either be missing (no timestamp) or faulty (e.g. T = -30000)
-    ## First, we remove the faulty values; the DataFrame was assembled above
-    ## (single- or multi-year), so we operate directly on it.
+    # Mask fill values such as -30000; anything <= 0 is treated as faulty.
 
     T_water_profiles_df = T_water_profiles_df.mask(T_water_profiles_df <= 0)
 
-    ## Here, we resample the dataset to the temporal resolution given in the
-    ## parameters_and_constants file and to fill previously missing steps with
-    ## NaN, which are then filled via linear interpolation.
-
-    # Drop duplicate timestamps that might appear if input files overlap.
+    # Drop duplicate timestamps from overlapping input files.
     if T_water_profiles_df.index.duplicated().any():
         T_water_profiles_df = T_water_profiles_df[~T_water_profiles_df.index.duplicated(keep='first')]
 
+    # Resample to inputs['t_resolution']; missing steps become NaN and are interpolated.
     T_water_profiles_df = T_water_profiles_df.asfreq(f'{inputs["t_resolution"]}')
     T_water_profiles_df = T_water_profiles_df.interpolate(method='linear')
-    
-    # Calculating interquartiles. With a factor 3, we are less strict with outliers than the convention of 1.5
-    # With this, we want to account for extreme seawater temperature conditions that would otherwise be removed from the dataset
+
+    # Outliers lie beyond the quartiles by more than 3x the rolling 30-step IQR.
+    # 3x instead of the usual 1.5x keeps genuine temperature extremes.
     r = T_water_profiles_df.rolling(window=30)
     mps = (r.quantile(0.75) - r.quantile(0.25))*3 
 
@@ -484,23 +437,20 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
     
     T_water_profiles_df = T_water_profiles_df.interpolate(method='linear')
     
-    ## In some case, points don't have any data at all. If there are profiles solely consisting of NaN, they are removed from the dataset
-    
+    # Drop every site with a NaN left after interpolation (no data at all, or a
+    # leading gap), or the sites listed in the nan_columns passed in.
+
     if nan_columns is None:
-        nan_columns = np.where(T_water_profiles_df.isna())
-    else:
-        pass
-    
-    T_water_profiles_df = T_water_profiles_df.drop(T_water_profiles_df.iloc[:,nan_columns[1]],axis=1)
+        nan_columns = np.unique(np.where(T_water_profiles_df.isna())[1])
+    nan_columns = np.asarray(nan_columns, dtype=np.int64).ravel()
+
+    T_water_profiles_df = T_water_profiles_df.drop(columns=T_water_profiles_df.columns[nan_columns])
     T_water_profiles = np.array(T_water_profiles_df,dtype=np.float64)
     
-    ## To assess OTEC's economic and technical performance under off-design conditions, we design the plants for different warm and cold seawater temperatures
-    ## Using combinations of minimum, median, and maximum temperature, we assess a total of nine configurations. For example, the most conservative configuration is
-    ## configuration 1 using minimum warm seawater temperature and maximum cold deep-seawater temperature.
-    
-    ## Here, we calculate the design temperatures from the cleaned datasets    
-    
-    if water == 'CW':       
+    # Design temperatures for the nine WW x CW design configurations. Row 0 is
+    # the most conservative (coldest WW, warmest CW).
+
+    if water == 'CW':
         T_water_design = np.round(np.array([np.max(T_water_profiles_df,axis=0),
                                             np.median(T_water_profiles_df,axis=0),
                                             np.min(T_water_profiles_df,axis=0)]),1)
@@ -511,66 +461,56 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
     else:
         raise ValueError('Invalid input for seawater. Please select "CW" for cold deep seawater or "WW" for warm surface seawater.')
         
-    coordinates = np.delete(coordinates,nan_columns[1],axis=0)
-    dist_shore = np.delete(dist_shore,nan_columns[1],axis=1)
+    coordinates = np.delete(coordinates,nan_columns,axis=0)
+    dist_shore = np.delete(dist_shore,nan_columns,axis=1)
     inputs['dist_shore'] = dist_shore
-    eff_trans = np.delete(eff_trans,nan_columns[1],axis=1)
+    eff_trans = np.delete(eff_trans,nan_columns,axis=1)
     inputs['eff_trans'] = eff_trans
-    id_sites = np.delete(id_sites,nan_columns[1],axis=1)
+    id_sites = np.delete(id_sites,nan_columns,axis=1)
     
-    ## Here we store the cleaned datasets as h5 files so that it does not have to recalculated later.
-
-    # Use the multi-year label (e.g. '2020-2022') when available; fall back to
-    # the single-year string for backward compatibility.
+    # Multi-year label such as '2020-2022', else the year of date_start.
     year_label = inputs.get('year_label') or inputs['date_start'][0:4]
 
     filename = f'T_{round(depth,0)}m_{year_label}_{studied_region}.h5'.replace(" ","_")
     h5_filepath = new_path + filename
     lockfile_path = h5_filepath + '.lock'
 
-    # Use file locking to prevent multiple processes from writing simultaneously
-    # This is critical for parallel execution
+    # Lock so parallel runs do not write the same file at once.
     max_retries = 30
     retry_delay = 2  # seconds
 
     for attempt in range(max_retries):
         try:
-            # Create lock file and acquire exclusive lock
             with open(lockfile_path, 'w') as lockfile:
                 try:
-                    # Try to acquire exclusive lock (non-blocking first, then blocking)
+                    # Non-blocking attempts first; the last attempt blocks.
                     lock_file(lockfile, blocking=False)
                 except IOError:
-                    # Lock is held by another process, wait and retry
                     if attempt < max_retries - 1:
                         print(f"    [data_processing] File {filename} is locked, waiting {retry_delay}s (attempt {attempt+1}/{max_retries})...", flush=True)
                         _sleep(retry_delay)
                         continue
                     else:
-                        # Use blocking lock on last attempt
                         print(f"    [data_processing] Acquiring blocking lock for {filename}...", flush=True)
                         lock_file(lockfile, blocking=True)
 
-                # Check if file already exists (another process may have created it while we waited)
+                # Another process may have written it while we waited.
                 if os.path.exists(h5_filepath):
                     print(f'    [data_processing] File {filename} already exists (created by another process), skipping write.', flush=True)
-                    # Release lock and exit
                     unlock_file(lockfile)
                     break
 
-                # Write HDF5 file
                 print(f'    [data_processing] Writing {filename} with exclusive lock...', flush=True)
                 T_water_profiles_df.to_hdf(h5_filepath, key='T_water_profiles', mode='w')
                 pd.DataFrame(T_water_design).to_hdf(h5_filepath, key='T_water_design')
                 pd.DataFrame(dist_shore).to_hdf(h5_filepath, key='dist_shore')
                 pd.DataFrame(eff_trans).to_hdf(h5_filepath, key='eff_trans')
                 pd.DataFrame(coordinates).to_hdf(h5_filepath, key='coordinates')
-                pd.DataFrame(nan_columns[1]).to_hdf(h5_filepath, key='nan_columns')
+                pd.DataFrame(nan_columns).to_hdf(h5_filepath, key='nan_columns')
                 pd.DataFrame(id_sites).to_hdf(h5_filepath, key='id_sites')
 
                 print(f'Processing {filename} successful. h5 temperature profiles exported.\n', flush=True)
 
-                # Release lock
                 unlock_file(lockfile)
                 break
 
@@ -582,18 +522,19 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
             else:
                 raise
 
-    # Clean up lock file
     try:
-        if os.path.exists(lockfile_path):
-            os.remove(lockfile_path)
-    except:
+        os.remove(lockfile_path)
+    except OSError:
         pass
             
     return T_water_profiles, T_water_design, coordinates, id_sites, T_water_profiles_df.index, inputs, nan_columns
         
 def load_temperatures(file,inputs):
+    """Load the HDF5 file written by :func:`data_processing`.
 
-    # If the h5 files for the cleaned seawater temperature data already exists, it is merely loaded with this function
+    Sets ``inputs['dist_shore']`` and ``inputs['eff_trans']``. Returns the
+    same tuple as :func:`data_processing`.
+    """
 
     T_water_profiles_df = pd.read_hdf(file,key='T_water_profiles')
     timestamp = T_water_profiles_df.index
@@ -604,19 +545,15 @@ def load_temperatures(file,inputs):
     inputs['eff_trans'] = np.array(pd.read_hdf(file,key='eff_trans'),dtype=np.float64)
 
     coordinates = np.array(pd.read_hdf(file,key='coordinates'),dtype=np.float64)
-    nan_columns = np.array(pd.read_hdf(file,key='nan_columns'),dtype=np.float64)
+    nan_columns = np.array(pd.read_hdf(file,key='nan_columns'),dtype=np.int64).ravel()
 
     id_sites = np.array(pd.read_hdf(file,key='id_sites'),dtype=np.float64)
 
-    # Fix for single-site regions: ensure coordinates has shape (n_sites, 2)
-    # Old buggy code saved single-site coordinates as [lon, lat] which became shape (2, 1) when loaded
+    # Single-site files can hold coordinates as shape (2,) or (2, 1); make it (1, 2).
     if coordinates.ndim == 1:
-        # 1D array with 2 elements: [lon, lat] -> reshape to [[lon, lat]]
         coordinates = coordinates.reshape(1, -1)
     elif coordinates.ndim == 2 and coordinates.shape[1] == 1 and coordinates.shape[0] == 2:
-        # Shape (2, 1) from buggy save: transpose to (1, 2)
         coordinates = coordinates.T
-    # Ensure it's always 2D with at least 2 columns
     if coordinates.ndim == 2 and coordinates.shape[1] < 2:
         raise ValueError(f"Invalid coordinates shape {coordinates.shape} in file {file}. "
                         f"Expected shape (n_sites, 2). Please re-download data for this region.")

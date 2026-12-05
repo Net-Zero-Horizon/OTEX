@@ -1,20 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-Download and cache global siting layers (WDPA, EMODnet AIS, GEM PGA, IBTrACS).
+Download and cache global siting layers (WDPA, World Bank AIS shipping density,
+GEM PGA, IBTrACS).
 
-Layers are downloaded once and cached at ~/.otex/siting_cache/. Subsequent runs
-reuse the cache. Pass refresh=True to force re-download.
+Layers are downloaded once to ~/.otex/siting_cache/ (or the cache_dir passed
+in) and reused. Pass refresh=True to force re-download.
 
-Each source has a default URL that can be overridden either by editing
-LAYER_SOURCES below or by setting an environment variable per layer:
+Each default URL can be overridden with an environment variable:
 
-    OTEX_WDPA_URL          - WDPA polygons (zipped shapefile or GeoPackage)
-    OTEX_AIS_URL           - EMODnet vessel density GeoTIFF
-    OTEX_PGA_URL           - GEM PGA 475-yr GeoTIFF
+    OTEX_WDPA_URL          - zip of the WDPA polygon shapefiles
+    OTEX_AIS_URL           - zip holding a vessel-density GeoTIFF
+    OTEX_PGA_URL           - zip holding a GEM PGA 475-yr GeoTIFF
     OTEX_IBTRACS_URL       - NOAA IBTrACS NetCDF
-
-If a default URL becomes stale, the user can supply a new one without changing
-code. The contents/format requirements per layer are documented in enrich.py.
 """
 
 from __future__ import annotations
@@ -31,16 +28,13 @@ class SitingDownloadError(RuntimeError):
     """Raised when a siting layer cannot be downloaded or located."""
 
 
-# Default URLs. Override via env var or by passing urls= to ensure_layers().
-# Keep these documented; if a host changes, the user has a single place to
-# patch (env var) rather than editing source code.
+# Default sources; each URL can be overridden with its url_env variable.
 LAYER_SOURCES: Dict[str, Dict[str, str]] = {
     "wdpa": {
-        # WDPA April 2026 snapshot, mirrored on Zenodo with direct download
+        # WDPA April 2026 snapshot mirrored on Zenodo with direct download
         # (no click-through, CC-BY 4.0). DOI: 10.5281/zenodo.19873142.
-        # Archive is ~4.2 GB containing the full WDPA shapefile distribution;
-        # we extract everything into <cache_dir>/wdpa/ and let enrich.py find
-        # the polygon shapefile by globbing for the largest *.shp inside.
+        # ~4.2 GB archive of the full shapefile distribution, extracted into
+        # <cache_dir>/wdpa/; enrich.py reads every polygon *.shp inside.
         "url_env": "OTEX_WDPA_URL",
         "default_url": (
             "https://zenodo.org/api/records/19873142/files/"
@@ -50,13 +44,11 @@ LAYER_SOURCES: Dict[str, Dict[str, str]] = {
         "archive": "zip_all",
     },
     "ais": {
-        # World Bank / IMF Global Shipping Traffic Density - all vessel types,
-        # AIS 2015-2021 cumulative, ~500 m global resolution. Direct HTTPS, no
-        # auth, CC-BY 4.0, 510 MB zipped GeoTIFF. Dataset ID 0037580.
-        # The unit is AIS ping count per cell (proxy for vessel-hours).
-        # Override OTEX_AIS_URL to use EMODnet (EU-only, monthly) or another
-        # source. The "all vessels" variant is the default; per-category
-        # variants (commercial, fishing, passenger) live at sibling URLs.
+        # World Bank / IMF Global Shipping Traffic Density (dataset 0037580):
+        # all vessel types, AIS 2015-2021 cumulative, ~500 m global, no auth,
+        # CC-BY 4.0, 510 MB zipped GeoTIFF. Unit: AIS pings per cell (proxy
+        # for vessel-hours). Per-category variants (commercial, fishing,
+        # passenger) live at sibling URLs.
         "url_env": "OTEX_AIS_URL",
         "default_url": (
             "https://datacatalogfiles.worldbank.org/"
@@ -70,7 +62,7 @@ LAYER_SOURCES: Dict[str, Dict[str, str]] = {
         # exceedance in 50 years (475-yr return period), reference rock site.
         # Zenodo deposit, pinned version DOI 10.5281/zenodo.8409647.
         # License: CC-BY-NC-SA 4.0 (non-commercial, share-alike).
-        # File is a ~33 MB ZIP containing the GeoTIFF; we auto-extract on save.
+        # ~33 MB ZIP holding the GeoTIFF, extracted on download.
         "url_env": "OTEX_PGA_URL",
         "default_url": (
             "https://zenodo.org/api/records/8409647/files/"
@@ -80,7 +72,7 @@ LAYER_SOURCES: Dict[str, Dict[str, str]] = {
         "archive": "zip",  # signals _download_file to extract
     },
     "ibtracs": {
-        # NOAA NCEI IBTrACS v04r01 ALL basins, NetCDF
+        # NOAA NCEI IBTrACS v04r01, all basins, NetCDF.
         "url_env": "OTEX_IBTRACS_URL",
         "default_url": (
             "https://www.ncei.noaa.gov/data/"
@@ -105,12 +97,12 @@ def _resolve_url(layer: str) -> str:
 
 
 def _download_file(url: str, dest: Path, archive: Optional[str] = None) -> None:
-    """Stream a URL to disk. If archive='zip', extract the first matching member.
+    """Stream a URL to `dest`, unpacking it if `archive` is set.
 
-    For archive='zip' we look inside the downloaded zip for a file whose suffix
-    matches `dest` (e.g. dest=foo.tif -> extract the first .tif in the archive)
-    and write that file to `dest`. This keeps callers simple: they always end
-    up with a single file at the path they asked for.
+    With archive='zip' the archive member whose suffix matches `dest` (e.g.
+    the first .tif for dest=foo.tif) is written to `dest`. With
+    archive='zip_all' the whole archive is extracted into the directory
+    `dest`. Any failure raises SitingDownloadError.
     """
     try:
         import requests
@@ -164,7 +156,7 @@ def _extract_zip_member(zip_path: Path, dest: Path) -> None:
             raise SitingDownloadError(
                 f"No '{target_suffix}' member found in archive {zip_path}"
             )
-        # Prefer top-level entries over nested ones for predictability
+        # Prefer top-level entries, then shorter names.
         candidates.sort(key=lambda n: (n.count("/"), len(n)))
         with zf.open(candidates[0]) as src, open(dest, "wb") as out:
             while True:
@@ -191,7 +183,8 @@ def ensure_layers(
         Mapping {layer_name: local_path}.
 
     Raises:
-        SitingDownloadError if a layer is missing AND no URL is configured.
+        SitingDownloadError for an unknown layer, or when a missing layer has
+        no URL or fails to download.
     """
     if layers is None:
         layers = list(LAYER_SOURCES.keys())
@@ -203,8 +196,7 @@ def ensure_layers(
             raise SitingDownloadError(f"Unknown siting layer: {layer}")
         spec = LAYER_SOURCES[layer]
         dest = cache / spec["filename"]
-        # A cached directory counts only if it has at least one entry;
-        # an empty dir from a previous failed extract should trigger re-download.
+        # An empty directory left by a failed extract does not count as cached.
         already_cached = dest.exists() and (
             dest.is_file() or any(dest.iterdir())
         )

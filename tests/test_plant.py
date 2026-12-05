@@ -9,32 +9,7 @@ import numpy as np
 import pytest
 
 
-class TestPlantComponents:
-    """Tests for plant component calculations."""
-
-    def test_imports(self):
-        """Plant modules should be importable."""
-        from otex.plant import components
-        from otex.plant import sizing
-        from otex.plant import operation
-        from otex.plant import utils
-
-    def test_components_module_functions(self):
-        """Components module should have expected functions."""
-        from otex.plant import components
-
-        # Check for common component-related functions
-        module_contents = dir(components)
-        assert len(module_contents) > 0
-
-
 class TestPlantSizing:
-    """Tests for plant sizing calculations."""
-
-    def test_sizing_module_exists(self):
-        """Sizing module should exist."""
-        from otex.plant import sizing
-        assert sizing is not None
 
     @staticmethod
     def _size(inputs):
@@ -44,12 +19,7 @@ class TestPlantSizing:
 
     @pytest.mark.parametrize('p_gross', [-50000, -100000])
     def test_default_inputs_give_nonzero_net_power(self, p_gross):
-        """Sizing straight from parameters_and_constants() must not zero p_net.
-
-        Regression: the transmission-efficiency placeholder used to be 0.0,
-        so a plant sized before ``eff_trans`` was assigned reported
-        net power = 0 and parasitic load = gross power.
-        """
+        """Default inputs, with no eff_trans assigned yet, give a positive net power."""
         from otex.config import parameters_and_constants
         inputs = parameters_and_constants(p_gross=p_gross)
         plant = self._size(inputs)
@@ -77,12 +47,7 @@ class TestPlantSizing:
     @pytest.mark.parametrize(
         'cycle_type', ['rankine_closed', 'rankine_hybrid', 'rankine_open'])
     def test_single_site_outputs_are_arrays(self, cycle_type):
-        """Every per-site output of a one-site sizing is indexable with [0].
-
-        Regression: with CoolProp fluids a size-1 temperature array came
-        back as a Python float, so ``plant['m_WW_nom'][0]`` raised
-        ``TypeError`` in the quickstart notebook.
-        """
+        """Every per-site output of a one-site sizing is indexable with [0]."""
         from otex.config import parameters_and_constants
         inputs = parameters_and_constants(p_gross=-50000, cycle_type=cycle_type)
         plant = self._size(inputs)
@@ -100,12 +65,7 @@ class TestPlantSizing:
         float, np.float64, np.array, lambda t: [t], lambda t: (t,)],
         ids=['float', 'np.float64', '0-d array', 'list', 'tuple'])
     def test_scalar_and_sequence_temperatures(self, cycle_type, as_input):
-        """Scalars, 0-d arrays, lists and tuples size the same plant.
-
-        Scalars must keep working (they did before the pipe work arrays
-        followed the input shape); lists and tuples used to raise
-        ``TypeError`` on the first subtraction.
-        """
+        """Scalars, 0-d arrays, lists and tuples size the same plant."""
         from otex.config import parameters_and_constants
         from otex.plant.sizing import otec_sizing
 
@@ -125,11 +85,7 @@ class TestPlantSizing:
 
     @pytest.mark.parametrize('p_gross', [50000, 0])
     def test_non_negative_gross_power_is_rejected(self, p_gross):
-        """A positive or zero p_gross raises instead of sizing nonsense.
-
-        Regression: it used to return negative heat-exchanger areas and
-        flows with a NaN net power, and no error.
-        """
+        """A positive or zero p_gross raises."""
         from otex.config import parameters_and_constants
         from otex.plant.sizing import otec_sizing
 
@@ -142,13 +98,7 @@ class TestPlantSizing:
         'rankine_closed', 'rankine_hybrid', 'rankine_open', 'kalina', 'uehara'])
     @pytest.mark.parametrize('shape', [(1, 1), (1, 3), (2, 3)])
     def test_2d_inputs_match_1d(self, cycle_type, shape):
-        """2-D temperature arrays size the same plants as their 1-D ravel.
-
-        Regression: Kalina / Uehara raised ``TypeError`` for a (1, 1) input
-        and the closed Rankine cycles raised ``IndexError`` for (1, n),
-        because the mixture entropy and the seawater-pipe sizing assumed
-        flat arrays.
-        """
+        """2-D temperature arrays size the same plants as their 1-D ravel."""
         from otex.config import parameters_and_constants
         from otex.plant.sizing import otec_sizing
 
@@ -177,8 +127,7 @@ class TestKalinaSolutionPump:
 
     @pytest.mark.parametrize('split_ratio', [0.30, 0.50, 0.70])
     def test_pump_power_uses_basic_solution_flow(self, split_ratio):
-        """Regression: sizing multiplied the pump head by the turbine
-        (rich-vapour) flow, under-counting the pump power by 1/f."""
+        """The pump power uses the basic-solution flow, not the rich-vapour turbine flow."""
         from otex.config import parameters_and_constants
         from otex.plant.sizing import otec_sizing
 
@@ -236,10 +185,7 @@ class TestKalinaOptimizer:
         return inputs
 
     def test_default_search_keeps_the_bubble_pressure(self):
-        """Regression: the default search went down to half the bubble
-        pressure of the basic solution at T_cond, where the absorber would
-        need to be far colder than the cold seawater, and reported a net
-        efficiency above the Carnot limit."""
+        """The default search keeps the condenser at the bubble pressure of the basic solution."""
         from otex.plant.kalina_optimizer import optimize_kalina_design
 
         result = optimize_kalina_design(T_WW=28.0, T_CW=5.0,
@@ -292,9 +238,7 @@ class TestKalinaOptimizer:
         assert result['P_net_kW'] == pytest.approx(-float(result['plant']['p_net_nom'][0]))
 
     def test_cost_weighs_the_pinch_against_the_power(self):
-        """Regression: the optimiser maximised net power with no cost, so
-        it always took the smallest pinch, whose exchangers cost more than
-        the power they add."""
+        """By cost the smallest pinch loses: its exchangers cost more than the power they add."""
         from otex.plant.kalina_optimizer import optimize_kalina_design
 
         grids = {**self.GRIDS, 'f_grid': (0.7,),
@@ -343,9 +287,7 @@ class TestKalinaOptimizer:
                                    objective='efficiency', **self.GRIDS)
 
     def test_uehara_search_varies_its_own_split_ratio_and_extraction(self):
-        """Regression: the search always wrote ``kalina_split_ratio``, which
-        the Uehara cycle does not read, so every split ratio of the grid
-        sized the same plant."""
+        """The Uehara search sizes a different plant for each split ratio and extraction."""
         from otex.core.cycles import UeharaCycle
         from otex.plant.kalina_optimizer import optimize_kalina_design
 
@@ -381,10 +323,7 @@ class TestMixtureCyclePlant:
 
     @pytest.mark.parametrize('cycle_type', ['kalina', 'uehara'])
     def test_plant_matches_the_cycle(self, cycle_type):
-        """Regression: sizing took the Uehara turbine work from the first
-        stage only (41 % more working fluid than its cycle needs, with the
-        heat duties and exchanger areas to match) and left the lean liquid
-        out of the absorber duty of both cycles."""
+        """Plant flows, duties and pressures match the cycle, with both Uehara turbine stages."""
         inputs, plant = self._size(cycle_type)
         cycle = inputs['thermodynamic_cycle']
         states = cycle.calculate_cycle_states(
@@ -394,7 +333,7 @@ class TestMixtureCyclePlant:
 
         np.testing.assert_allclose(plant['m_NH3_nom'], flows['m_rich'])
         np.testing.assert_allclose(plant['Q_evap_nom'], Q_evap)
-        np.testing.assert_allclose(plant['Q_cond_nom'], -Q_cond)
+        np.testing.assert_allclose(plant['Q_cond_nom'], Q_cond)
         np.testing.assert_allclose(plant['p_evap_nom'], states['p_evap'])
         np.testing.assert_allclose(plant['p_cond_nom'], states['p_cond'])
         np.testing.assert_allclose(
@@ -404,8 +343,7 @@ class TestMixtureCyclePlant:
     @pytest.mark.parametrize('cycle_type', [
         'kalina', 'uehara', 'rankine_closed', 'rankine_hybrid'])
     def test_first_law(self, cycle_type):
-        """Heat from the warm water + pump work = gross power + heat to the
-        cold water. The Kalina plant missed it by 5 MW of its 50 MW."""
+        """Warm-water heat plus pump work equals gross power plus cold-water heat."""
         inputs, plant = self._size(cycle_type)
         residual = (plant['Q_evap_nom'] + plant['Q_cond_nom']
                     + plant['p_pump_NH3_nom'] * inputs['eff_pump_NH3_mech'] + inputs['p_gross'])
@@ -442,10 +380,10 @@ class TestMixtureCyclePlant:
 
     @pytest.mark.parametrize('cycle_type', ['kalina', 'uehara'])
     def test_areas_follow_the_profiles(self, cycle_type):
-        """The areas are the integral of dQ / (U dT) along both profiles,
-        here summed over 20000 slices of each exchanger. An isothermal
-        evaporator at the separator temperature could not run at all: the
-        warm seawater leaves colder than that."""
+        """The areas are the integral of dQ / (U dT) along both profiles (20000 slices).
+
+        The separator is warmer than the warm-water outlet, so isothermal boiling could not run.
+        """
         inputs, plant = self._size(cycle_type)
         cycle = inputs['thermodynamic_cycle']
         states = cycle.calculate_cycle_states(
@@ -496,8 +434,7 @@ class TestDesignPressureOverrides:
 
     @pytest.mark.parametrize('cycle_type', ['kalina', 'uehara'])
     def test_condenser_pressure_below_the_pinch_is_rejected(self, cycle_type):
-        """Regression: any pressure was accepted, and the absorber outlet
-        was then "liquid" at a temperature below the cold seawater."""
+        """A condenser pressure that breaks the pinch raises."""
         _, base = self._size(cycle_type)
         pressure = base['p_cond_nom']
 
@@ -598,10 +535,7 @@ class TestOffDesignRegulation:
 
     @pytest.mark.parametrize('cycle_type', ['kalina', 'rankine_closed'])
     def test_sites_are_regulated_independently(self, cycle_type):
-        """Regression: with several sites the flows solved for the hours
-        that need less seawater were written into a temporary copy, and
-        every site ran its pumps at the design flow when the water was
-        warmer than at design. One site at a time showed nothing."""
+        """Several sites run as each would alone; warmer water needs less seawater."""
         from otex.plant.operation import otec_operation
 
         T_WW, T_CW = self._random_year(n=40)
@@ -635,8 +569,7 @@ class TestOffDesignRegulation:
 
     @pytest.mark.parametrize('cycle_type', ['kalina', 'rankine_closed'])
     def test_stopped_hours_count_as_zero(self, cycle_type):
-        """Regression: an hour without net output was NaN, which the mean
-        of the LCOE skipped, as if the plant had not existed then."""
+        """Stopped hours count as zero output and raise the LCOE; hours without data stay NaN."""
         T_WW = np.tile(self.T_WW_DESIGN, (4, 1))
         T_CW = np.tile(self.T_CW_DESIGN, (4, 1))
         T_WW[1] = 12.0          # far too cold to run
@@ -653,8 +586,7 @@ class TestOffDesignRegulation:
         assert np.all(op['LCOE'] > running['LCOE'])
 
     def test_hybrid_runs_its_flash_turbine_off_design(self):
-        """Regression: operation left out the hybrid's steam turbine, which
-        sizing counts."""
+        """Off-design operation includes the hybrid's flash steam turbine, as sizing does."""
         T_WW, T_CW = self._random_year()
         inputs, _, hybrid = self._operate('rankine_hybrid', T_WW, T_CW)
         _, _, closed = self._operate('rankine_closed', T_WW, T_CW)
@@ -668,8 +600,7 @@ class TestOffDesignRegulation:
         np.testing.assert_allclose(extra, expected, rtol=1e-9)
 
     def test_pressure_regulation_follows_the_working_fluid(self):
-        """Regression: off-design pressures came from the ammonia
-        polynomial whatever the working fluid."""
+        """Off-design pressures come from the plant's working fluid."""
         pytest.importorskip('CoolProp')  # R134a has no polynomial fallback
         from otex.config import parameters_and_constants
         from otex.plant.components import pressure_regulation
@@ -687,34 +618,11 @@ class TestOffDesignRegulation:
         assert np.all(p_evap < 0.8 * ammonia.saturation_pressure(T_evap))
 
 
-class TestPlantOperation:
-    """Tests for plant operation calculations."""
-
-    def test_operation_module_exists(self):
-        """Operation module should exist."""
-        from otex.plant import operation
-        assert operation is not None
-
-
 class TestOffDesignAnalysis:
-    """Tests for off-design analysis module."""
-
-    def test_off_design_module_exists(self):
-        """Off-design module should exist."""
-        from otex.plant import off_design_analysis
-        assert off_design_analysis is not None
-
-    def test_off_design_function_exists(self):
-        """off_design_analysis function should exist."""
-        from otex.plant.off_design_analysis import off_design_analysis
-        assert callable(off_design_analysis)
 
     @pytest.mark.parametrize('sites', [np.array([28.0, 25.0]), np.array(27.0)])
     def test_on_design_picks_the_lowest_lcoe(self, sites):
-        """Regression: the warm-water drop was read back with the cold-water
-        step and a hard-coded 2 K minimum, and the LCOE matrix was
-        allocated with its axes swapped, which broke ranges of different
-        length."""
+        """On-design search picks the lowest LCOE when the two ranges differ in length."""
         from otex.config import parameters_and_constants
         from otex.economics.costs import capex_opex_lcoe
         from otex.plant.off_design_analysis import on_design_analysis
@@ -741,10 +649,10 @@ class TestOffDesignAnalysis:
 
     @pytest.mark.parametrize('cycle_type', ['rankine_closed', 'kalina'])
     def test_default_search_finds_the_optimum_inside_its_ranges(self, cycle_type):
-        """The coarse grid and local search land on the optimum of the full
-        0.5 K grid, and the default ranges contain it. Regression: the
-        ranges stopped at 5 K, below the cold-water optimum of every
-        cycle at these temperatures."""
+        """The coarse grid and local search find the full 0.5 K grid optimum inside the ranges.
+
+        The cold-water optimum lies above 5 K, so the default range must reach past it.
+        """
         import itertools
         from otex.config import parameters_and_constants
         from otex.economics.costs import capex_opex_lcoe
@@ -778,15 +686,13 @@ class TestOffDesignAnalysis:
 
 
 class TestPipeCalculations:
-    """Tests for pipe-related calculations."""
 
     def test_pipe_properties_in_config(self):
-        """Pipe properties should be in config."""
+        """The inputs dict has the pipe settings."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
 
-        # Check pipe-related keys
         assert 'length_WW' in inputs
         assert 'length_CW' in inputs
         assert 'SDR_ratio' in inputs
@@ -794,7 +700,7 @@ class TestPipeCalculations:
         assert 'roughness_pipe' in inputs
 
     def test_pipe_lengths_positive(self):
-        """Pipe lengths should be positive."""
+        """Pipe lengths are positive."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
@@ -803,7 +709,7 @@ class TestPipeCalculations:
         assert inputs['length_CW'] > 0
 
     def test_cw_pipe_longer_than_ww(self):
-        """Cold water pipe should be longer than warm water pipe."""
+        """The cold-water pipe is longer than the warm-water pipe."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
@@ -830,52 +736,18 @@ class TestPipeCalculations:
         operation = np.asarray(op['p_pump_WW'])[0] + np.asarray(op['p_pump_CW'])[0]
         return design, operation
 
-    def _set_both(inputs):
-        inputs['eff_hyd'] = inputs['eff_sw_pump_hyd'] = 0.6
-
-    def _descriptive_only(inputs):
-        del inputs['eff_hyd'], inputs['eff_el']
-        inputs['eff_sw_pump_hyd'] = 0.6
-
-    def _terse_only(inputs):
-        del inputs['eff_sw_pump_hyd'], inputs['eff_sw_pump_el']
-        inputs['eff_hyd'] = 0.6
-
-    @pytest.mark.parametrize('change', [_set_both, _descriptive_only, _terse_only])
-    def test_operation_pumps_with_the_design_efficiency(self, change):
-        """Regression: operation read only ``eff_hyd`` / ``eff_el`` while
-        sizing read ``eff_sw_pump_*`` first, so a plant could pump 25 %
-        more or less at its own design temperatures than it was sized
-        for. Either name alone, or both agreeing, now apply to both."""
+    def test_operation_pumps_with_the_design_efficiency(self):
+        """Operation pumps with the design efficiency of the seawater pumps."""
         base, _ = self._seawater_pumps(lambda inputs: None)
-        design, operation = self._seawater_pumps(change)
+        design, operation = self._seawater_pumps(lambda inputs: inputs.update(eff_sw_pump_hyd=0.6))
         np.testing.assert_allclose(operation, design, rtol=1e-9)
         # 0.6 instead of 0.8 (the drops of the cheapest plant move too)
         assert np.all(np.abs(design) > 1.2 * np.abs(base))
 
-    @pytest.mark.parametrize('name', ['eff_hyd', 'eff_sw_pump_hyd', 'eff_el', 'eff_sw_pump_el'])
-    def test_disagreeing_pump_efficiency_names_raise(self, name):
-        """The two names of one efficiency must agree: which one the
-        caller meant cannot be told. Sizing used the descriptive one, with
-        a warning, which ignored a change of the terse one."""
-        from otex.config import parameters_and_constants
-        from otex.plant.sizing import otec_sizing
-        from otex.plant.utils import seawater_pump_efficiency
-
-        inputs = parameters_and_constants(p_gross=-50000, cycle_type='rankine_closed')
-        inputs[name] = 0.6
-        with pytest.raises(ValueError, match='must agree'):
-            seawater_pump_efficiency(inputs)
-        with pytest.raises(ValueError, match='must agree'):
-            otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0, inputs, 'low_cost')
-
     def test_an_infeasible_design_leaves_the_others_alone(self):
-        """Regression: a design needing more than 1000 pipe pairs (or a
-        velocity below 0.1 m/s) stopped the pressure-drop iteration of
-        every design sized with it, which kept the pressure drop of the
-        previous pass: the pump power of all of them changed."""
+        """An infeasible design (over 1000 pipe pairs, or below 0.1 m/s) leaves the others alone."""
         from otex.config import parameters_and_constants
-        from otex.plant.sizing import seawater_pipe_sizing
+        from otex.plant.pipes import seawater_pipe_sizing
 
         inputs = parameters_and_constants(p_gross=-100000)
         flows = np.array([2.0e4, 1.5e5, 4.0e5])
@@ -886,7 +758,7 @@ class TestPipeCalculations:
             np.testing.assert_allclose(np.ravel(mixed[key])[:3], np.ravel(value), rtol=1e-12)
             assert np.all(np.isnan(np.ravel(mixed[key])[3:])) or key == 'A_pipes'
         # The fewest pipe pairs whose diameter stays within the maximum
-        max_d = inputs['pipe_properties'][7]
+        max_d = inputs['max_d']
         pairs = np.ravel(alone['num_pipes']) / 2
         assert np.all(np.ravel(alone['d_pipes']) <= max_d)
         A = np.ravel(alone['A_pipes'])
@@ -896,10 +768,9 @@ class TestPipeCalculations:
 
 
 class TestHeatExchangerParameters:
-    """Tests for heat exchanger parameters."""
 
     def test_heat_transfer_coefficients(self):
-        """Heat transfer coefficients should be present."""
+        """U values are present and positive."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
@@ -910,7 +781,7 @@ class TestHeatExchangerParameters:
         assert inputs['U_cond'] > 0
 
     def test_pinch_temperatures(self):
-        """Pinch point temperatures should be defined."""
+        """Pinch temperatures are present and positive."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
@@ -922,10 +793,9 @@ class TestHeatExchangerParameters:
 
 
 class TestEfficiencies:
-    """Tests for component efficiencies."""
 
     def test_turbine_efficiencies(self):
-        """Turbine efficiencies should be present and valid."""
+        """Turbine efficiencies lie in (0, 1]."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
@@ -940,7 +810,7 @@ class TestEfficiencies:
         assert 0 < inputs['eff_turb_el'] <= 1
 
     def test_pump_efficiencies(self):
-        """Pump efficiencies should be present and valid."""
+        """Pump efficiencies lie in (0, 1]."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
@@ -948,24 +818,14 @@ class TestEfficiencies:
         assert 'eff_isen_pump' in inputs
         assert 0 < inputs['eff_isen_pump'] <= 1
 
-        assert 'eff_hyd' in inputs
-        assert 0 < inputs['eff_hyd'] <= 1
-
-    def test_efficiencies_array(self):
-        """Efficiencies array should be present."""
-        from otex.config import parameters_and_constants
-
-        inputs = parameters_and_constants()
-
-        assert 'efficiencies' in inputs
-        assert len(inputs['efficiencies']) == 8
+        assert 0 < inputs['eff_sw_pump_hyd'] <= 1
+        assert 0 < inputs['eff_sw_pump_el'] <= 1
 
 
 class TestDepthLimits:
-    """Tests for depth limit parameters."""
 
     def test_depth_limits_present(self):
-        """Depth limits should be in config."""
+        """The inputs dict has depth limits."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
@@ -974,20 +834,18 @@ class TestDepthLimits:
         assert 'max_depth' in inputs
 
     def test_depth_limits_negative(self):
-        """Depth limits should be negative (below sea level convention)."""
+        """Depth limits are negative, below sea level."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
 
-        # Convention: negative values for depth below sea level
         assert inputs['min_depth'] < 0
         assert inputs['max_depth'] < 0
 
     def test_max_depth_deeper_than_min(self):
-        """Max depth should be deeper (more negative) than min depth."""
+        """max_depth is deeper (more negative) than min_depth."""
         from otex.config import parameters_and_constants
 
         inputs = parameters_and_constants()
 
-        # More negative = deeper
         assert inputs['max_depth'] < inputs['min_depth']

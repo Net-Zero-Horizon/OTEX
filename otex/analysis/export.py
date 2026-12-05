@@ -1,21 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-Export utilities for OTEX uncertainty and sensitivity analysis results.
-
-Generates a structured set of files suitable for deep statistical analysis
-and advanced visualisations:
+Export of uncertainty and sensitivity results to CSV and JSON files:
 
     output_dir/
-    ├── metadata.json        — run configuration and reproducibility info
-    ├── samples.csv          — raw MC samples: all parameter values + all outputs
-    ├── statistics.csv       — full descriptive statistics per output variable
-    ├── correlations.csv     — Spearman rank correlations (inputs → outputs)
-    ├── parameters.csv       — uncertain parameter definitions
-    ├── tornado.csv          — OAT sensitivity (only if TornadoResults provided)
-    └── sobol.csv            — Sobol variance-based indices (only if SobolResults provided)
+    ├── metadata.json        run configuration, OTEX version, seed
+    ├── samples.csv          Monte Carlo samples: parameter values and outputs
+    ├── statistics.csv       descriptive statistics per output
+    ├── correlations.csv     Spearman rank correlations, parameters vs outputs
+    ├── parameters.csv       uncertain parameter definitions
+    ├── tornado.csv          one-at-a-time sensitivity, if TornadoResults given
+    └── sobol.csv            Sobol indices, if SobolResults given
 
-Typical usage
--------------
+Usage
+-----
     from otex.analysis import MonteCarloAnalysis, TornadoAnalysis, SobolAnalysis
     from otex.analysis.export import export_analysis
 
@@ -43,8 +40,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats as scipy_stats
 
-# Lazy imports to avoid circular dependencies
-# (UncertaintyResults, SobolResults, TornadoResults are type-checked only)
+# For type hints only, to avoid circular imports
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .uncertainty import UncertaintyResults
@@ -52,10 +48,7 @@ if TYPE_CHECKING:
     from .distributions import UncertaintyConfig
 
 
-# ---------------------------------------------------------------------------
-# Column labels for human-readable output
-# ---------------------------------------------------------------------------
-
+# Units and display names of the output variables
 _OUTPUT_UNITS = {
     'lcoe':      'ct/kWh',
     'net_power': 'kW',
@@ -71,10 +64,6 @@ _OUTPUT_LABELS = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Core public function
-# ---------------------------------------------------------------------------
-
 def export_analysis(
     output_dir: str | Path,
     mc_results: Optional['UncertaintyResults'] = None,
@@ -83,11 +72,8 @@ def export_analysis(
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Path:
     """
-    Export a complete uncertainty analysis bundle to ``output_dir``.
-
-    All files that can be generated from the provided results are written.
-    At least one of ``mc_results``, ``tornado_results``, or ``sobol_results``
-    must be supplied.
+    Write every file the given results allow to ``output_dir`` and print
+    their names.
 
     Parameters
     ----------
@@ -97,12 +83,13 @@ def export_analysis(
         Output of ``MonteCarloAnalysis.run()``.  Produces *samples.csv*,
         *statistics.csv*, *correlations.csv*, and *parameters.csv*.
     tornado_results : TornadoResults, optional
-        Output of ``TornadoAnalysis.run()``.  Produces *tornado.csv*.
+        Output of ``TornadoAnalysis.run()``.  Produces *tornado.csv*, with
+        categories and bounds from ``mc_results.config`` if given.
     sobol_results : SobolResults, optional
         Output of ``SobolAnalysis.run()``.  Produces *sobol.csv*.
     metadata : dict, optional
-        Extra key/value pairs merged into *metadata.json* (e.g. ``T_WW``,
-        ``T_CW``, ``cost_level``, ``p_gross``).
+        Extra key/value pairs for *metadata.json* (e.g. ``T_WW``, ``T_CW``,
+        ``cost_level``, ``p_gross``); they override the built-in keys.
 
     Returns
     -------
@@ -112,7 +99,7 @@ def export_analysis(
     Raises
     ------
     ValueError
-        If no results are supplied.
+        If none of the three results is supplied.
     """
     if mc_results is None and tornado_results is None and sobol_results is None:
         raise ValueError("At least one of mc_results, tornado_results, or sobol_results must be provided.")
@@ -122,12 +109,10 @@ def export_analysis(
 
     written: List[str] = []
 
-    # --- metadata.json ---
     meta = _build_metadata(mc_results, tornado_results, sobol_results, metadata or {})
     _write_json(meta, output_dir / 'metadata.json')
     written.append('metadata.json')
 
-    # --- Monte Carlo derived files ---
     if mc_results is not None:
         samples_df = make_samples_df(mc_results)
         samples_df.to_csv(output_dir / 'samples.csv', index=False)
@@ -146,14 +131,12 @@ def export_analysis(
             param_df.to_csv(output_dir / 'parameters.csv', index=False)
             written.append('parameters.csv')
 
-    # --- Tornado ---
     if tornado_results is not None:
         config = mc_results.config if mc_results is not None else None
         tornado_df = make_tornado_df(tornado_results, config=config)
         tornado_df.to_csv(output_dir / 'tornado.csv', index=False)
         written.append('tornado.csv')
 
-    # --- Sobol ---
     if sobol_results is not None:
         config = mc_results.config if mc_results is not None else None
         sobol_df = make_sobol_df(sobol_results, config=config)
@@ -166,10 +149,6 @@ def export_analysis(
 
     return output_dir.resolve()
 
-
-# ---------------------------------------------------------------------------
-# Individual DataFrame builders (public — usable independently)
-# ---------------------------------------------------------------------------
 
 def make_samples_df(results: 'UncertaintyResults') -> pd.DataFrame:
     """
@@ -184,21 +163,13 @@ def make_samples_df(results: 'UncertaintyResults') -> pd.DataFrame:
     lcoe : float
         Levelised cost of energy [ct/kWh].
     net_power : float
-        Net electrical power output [kW].
+        Net electrical power [kW], negative for output.
     capex : float
         Total capital expenditure [USD].
     opex : float
         Annual operating expenditure [USD/yr].
     valid : bool
-        True if the simulation converged successfully.
-
-    Parameters
-    ----------
-    results : UncertaintyResults
-
-    Returns
-    -------
-    pd.DataFrame
+        True where lcoe is not NaN.
     """
     n = results.samples.shape[0]
 
@@ -222,17 +193,11 @@ def make_statistics_df(results: 'UncertaintyResults') -> pd.DataFrame:
 
     Columns
     -------
-    output, unit, n_valid, n_invalid,
-    mean, std, cv, skewness, kurtosis,
+    output, label, unit, n_valid, n_invalid,
+    mean, std, cv, skewness, kurtosis (excess),
     min, p5, p10, p25, median, p75, p90, p95, max
 
-    Parameters
-    ----------
-    results : UncertaintyResults
-
-    Returns
-    -------
-    pd.DataFrame
+    An output with no valid run gets only output, unit and the counts.
     """
     outputs = {
         'lcoe':      results.lcoe,
@@ -294,15 +259,9 @@ def make_correlations_df(results: 'UncertaintyResults') -> pd.DataFrame:
     <output>_pvalue : float
         Two-tailed p-value for that correlation.
     lcoe_rank : int
-        Rank by |lcoe_rho| (1 = most correlated).
+        Rank by |lcoe_rho| (1 = most correlated); rows are sorted by it.
 
-    Parameters
-    ----------
-    results : UncertaintyResults
-
-    Returns
-    -------
-    pd.DataFrame
+    A correlation over fewer than 3 valid runs is NaN.
     """
     outputs = {
         'lcoe':      results.lcoe,
@@ -311,7 +270,6 @@ def make_correlations_df(results: 'UncertaintyResults') -> pd.DataFrame:
         'opex':      results.opex if len(results.opex) > 0 else None,
     }
 
-    # Build category lookup from config if available
     category_map: Dict[str, str] = {}
     if results.config is not None:
         category_map = {p.name: p.category for p in results.config.parameters}
@@ -330,7 +288,6 @@ def make_correlations_df(results: 'UncertaintyResults') -> pd.DataFrame:
                 row[f'{out_name}_pvalue'] = np.nan
                 continue
 
-            # Only use rows where both values are valid
             mask = ~np.isnan(param_values) & ~np.isnan(out_values)
             if mask.sum() < 3:
                 row[f'{out_name}_rho']    = np.nan
@@ -345,7 +302,6 @@ def make_correlations_df(results: 'UncertaintyResults') -> pd.DataFrame:
 
     df = pd.DataFrame(rows)
 
-    # Add rank by |lcoe_rho|
     if 'lcoe_rho' in df.columns:
         df['lcoe_rank'] = df['lcoe_rho'].abs().rank(ascending=False, method='min').astype(int)
         df = df.sort_values('lcoe_rank').reset_index(drop=True)
@@ -361,13 +317,7 @@ def make_parameters_df(config: 'UncertaintyConfig') -> pd.DataFrame:
     -------
     name, category, nominal, distribution, bound_low, bound_high
 
-    Parameters
-    ----------
-    config : UncertaintyConfig
-
-    Returns
-    -------
-    pd.DataFrame
+    For a normal parameter, bound_low and bound_high hold the mean and std.
     """
     rows = []
     for p in config.parameters:
@@ -399,27 +349,28 @@ def make_tornado_df(
     nominal : float
         Nominal parameter value.
     low_bound, high_bound : float
-        Parameter values used in the OAT runs.
+        Low and high values from ``config``: the bounds, or mean ± 2 std
+        for a normal. They match the runs made with ``use_bounds=True``
+        and the same config.
     output_baseline : float
         Output value at all-nominal conditions.
     output_at_low, output_at_high : float
         Output values when the parameter is set to its low/high bound.
     swing_abs : float
-        Absolute swing: ``output_at_high - output_at_low``.
+        Swing in output units: ``output_at_high - output_at_low``.
     swing_pct : float
         Swing as percentage of baseline: ``swing_abs / |baseline| × 100``.
     output_name : str
         Name of the output variable analysed.
 
+    Rows are sorted by rank.
+
     Parameters
     ----------
     results : TornadoResults
     config : UncertaintyConfig, optional
-        If provided, category and nominal values are read from here.
-
-    Returns
-    -------
-    pd.DataFrame
+        Supplies category, nominal and bounds; without it they are
+        'unknown' and NaN.
     """
     category_map: Dict[str, str] = {}
     nominal_map:  Dict[str, float] = {}
@@ -485,28 +436,26 @@ def make_sobol_df(
     S1 : float
         First-order index (direct effect).
     S1_conf : float
-        Bootstrap confidence interval for S1.
+        SALib bootstrap confidence interval for S1.
     ST : float
         Total-order index (direct + interaction effects).
     ST_conf : float
-        Bootstrap confidence interval for ST.
+        SALib bootstrap confidence interval for ST.
     interactions : float
         Estimated interaction contribution: ``ST - S1``.
     S1_pct : float
-        S1 as percentage of total explained variance.
+        S1 as a percentage of the sum of |S1|.
     ST_pct : float
-        ST as percentage of total ST sum (relative importance).
+        ST as a percentage of the sum of |ST|.
     output_name : str
+
+    Also ``S1_rank``. Rows are sorted by ``ST_rank``.
 
     Parameters
     ----------
     results : SobolResults
     config : UncertaintyConfig, optional
-        If provided, adds ``category`` column.
-
-    Returns
-    -------
-    pd.DataFrame
+        Supplies ``category``; without it, 'unknown'.
     """
     category_map: Dict[str, str] = {}
     if config is not None:
@@ -543,17 +492,13 @@ def make_sobol_df(
     return df.reset_index(drop=True)
 
 
-# ---------------------------------------------------------------------------
-# Metadata builder
-# ---------------------------------------------------------------------------
-
 def _build_metadata(
     mc_results:      Optional['UncertaintyResults'],
     tornado_results: Optional['TornadoResults'],
     sobol_results:   Optional['SobolResults'],
     extra:           Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Assemble the metadata dictionary."""
+    """Timestamp, OTEX version and a summary of each analysis, then ``extra``."""
     try:
         from otex import __version__ as otex_version
     except ImportError:
@@ -573,7 +518,6 @@ def _build_metadata(
         'analyses':        analyses,
     }
 
-    # Monte Carlo metadata
     if mc_results is not None:
         valid_mask   = ~np.isnan(mc_results.lcoe)
         n_valid      = int(np.sum(valid_mask))
@@ -590,7 +534,6 @@ def _build_metadata(
             'parameter_names': mc_results.parameter_names,
         }
 
-    # Tornado metadata
     if tornado_results is not None:
         meta['tornado'] = {
             'n_parameters': len(tornado_results.parameter_names),
@@ -598,14 +541,13 @@ def _build_metadata(
             'baseline':     tornado_results.baseline,
         }
 
-    # Sobol metadata
     if sobol_results is not None:
         meta['sobol'] = {
             'n_parameters': len(sobol_results.parameter_names),
             'output':       sobol_results.output_name,
         }
 
-    # Merge user-supplied extra metadata
+    # User keys override the built-in ones
     meta.update(extra)
     return meta
 

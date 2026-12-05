@@ -1,17 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-OTEX Working Fluids Module
-Provides thermodynamic properties for different working fluids
+Saturation properties of the pure working fluids.
 
-Supported fluids:
-- Ammonia (NH3) - original implementation
-- R134a, R245fa - refrigerants
-- Propane, Isobutane - hydrocarbons
-- Ammonia-Water mixture (for Kalina/Uehara cycles)
-
-Can use either:
-1. CoolProp library (recommended, more accurate)
-2. Polynomial correlations (fallback, faster)
+Ammonia, R134a, R245fa, propane and isobutane come from CoolProp; without
+CoolProp, ammonia falls back to polynomial correlations (faster, less
+accurate). Also the saturation line of pure water (IAPWS-IF97) for the
+open cycle. The ammonia-water mixture of the Kalina and Uehara cycles is
+in :mod:`otex.core.mixtures`.
 
 @author: OTEX Development Team
 """
@@ -21,7 +16,6 @@ import functools
 import numpy as np
 from abc import ABC, abstractmethod
 
-# Try to import CoolProp, but allow graceful fallback
 try:
     import CoolProp.CoolProp as CP
     COOLPROP_AVAILABLE = True
@@ -32,9 +26,10 @@ except ImportError:
 
 
 class WorkingFluid(ABC):
-    """
-    Abstract base class for working fluids
-    All working fluids must implement these methods
+    """Saturation properties of a pure working fluid.
+
+    Temperatures in °C, pressures in bar, enthalpies in kJ/kg, entropies
+    in kJ/(kg K). Inputs may be scalars or arrays.
     """
 
     def __init__(self, name):
@@ -45,166 +40,63 @@ class WorkingFluid(ABC):
 
     @abstractmethod
     def saturation_pressure(self, T):
-        """
-        Calculate saturation pressure from temperature
-
-        Args:
-            T: Temperature in Celsius (scalar or array)
-
-        Returns:
-            P_sat: Saturation pressure in bar (same shape as T)
-        """
+        """Saturation pressure [bar] at temperature ``T`` [°C], same shape as ``T``."""
         pass
 
     @abstractmethod
     def saturation_temperature(self, p):
-        """
-        Calculate saturation temperature from pressure
-
-        Args:
-            p: Pressure in bar (scalar or array)
-
-        Returns:
-            T_sat: Saturation temperature in Celsius (same shape as p)
-        """
+        """Saturation temperature [°C] at pressure ``p`` [bar], same shape as ``p``."""
         pass
 
     @abstractmethod
     def enthalpy_liquid(self, T=None, p=None):
-        """
-        Calculate enthalpy of saturated liquid
-
-        Args:
-            T: Temperature in Celsius (provide T or p, not both)
-            p: Pressure in bar
-
-        Returns:
-            h_f: Liquid enthalpy in kJ/kg
-        """
+        """Saturated-liquid enthalpy [kJ/kg] at ``T`` [°C] or ``p`` [bar] (give one)."""
         pass
 
     @abstractmethod
     def enthalpy_vapor(self, T=None, p=None):
-        """
-        Calculate enthalpy of saturated vapor
-
-        Args:
-            T: Temperature in Celsius (provide T or p, not both)
-            p: Pressure in bar
-
-        Returns:
-            h_g: Vapor enthalpy in kJ/kg
-        """
+        """Saturated-vapour enthalpy [kJ/kg] at ``T`` [°C] or ``p`` [bar] (give one)."""
         pass
 
     @abstractmethod
     def entropy_liquid(self, T=None, p=None):
-        """
-        Calculate entropy of saturated liquid
-
-        Args:
-            T: Temperature in Celsius (provide T or p, not both)
-            p: Pressure in bar
-
-        Returns:
-            s_f: Liquid entropy in kJ/kgK
-        """
+        """Saturated-liquid entropy [kJ/(kg K)] at ``T`` [°C] or ``p`` [bar] (give one)."""
         pass
 
     @abstractmethod
     def entropy_vapor(self, T=None, p=None):
-        """
-        Calculate entropy of saturated vapor
-
-        Args:
-            T: Temperature in Celsius (provide T or p, not both)
-            p: Pressure in bar
-
-        Returns:
-            s_g: Vapor entropy in kJ/kgK
-        """
+        """Saturated-vapour entropy [kJ/(kg K)] at ``T`` [°C] or ``p`` [bar] (give one)."""
         pass
 
     @abstractmethod
     def density_liquid(self, T=None, p=None):
-        """
-        Calculate density of saturated liquid
-
-        Args:
-            T: Temperature in Celsius
-            p: Pressure in bar
-
-        Returns:
-            rho: Density in kg/m3
-        """
+        """Saturated-liquid density [kg/m3] at ``T`` [°C] or ``p`` [bar] (give one)."""
         pass
 
     def enthalpy_two_phase(self, h_f, h_g, quality):
-        """
-        Calculate enthalpy of two-phase mixture
-
-        Args:
-            h_f: Liquid enthalpy in kJ/kg
-            h_g: Vapor enthalpy in kJ/kg
-            quality: Vapor quality (0 to 1)
-
-        Returns:
-            h: Mixture enthalpy in kJ/kg
-        """
+        """Enthalpy of a two-phase mixture of vapour quality ``quality`` (0-1)."""
         return h_f * (1 - quality) + h_g * quality
 
     def entropy_two_phase(self, s_f, s_g, quality):
-        """
-        Calculate entropy of two-phase mixture
-
-        Args:
-            s_f: Liquid entropy in kJ/kgK
-            s_g: Vapor entropy in kJ/kgK
-            quality: Vapor quality (0 to 1)
-
-        Returns:
-            s: Mixture entropy in kJ/kgK
-        """
+        """Entropy of a two-phase mixture of vapour quality ``quality`` (0-1)."""
         return s_f * (1 - quality) + s_g * quality
 
     def quality_from_enthalpy(self, h, h_f, h_g):
-        """
-        Calculate vapor quality from enthalpy
-
-        Args:
-            h: Mixture enthalpy in kJ/kg
-            h_f: Liquid enthalpy in kJ/kg
-            h_g: Vapor enthalpy in kJ/kg
-
-        Returns:
-            x: Vapor quality (0 to 1)
-        """
+        """Vapour quality from enthalpy; not clipped, so outside 0-1 for a single phase."""
         return (h - h_f) / (h_g - h_f)
 
     def quality_from_entropy(self, s, s_f, s_g):
-        """
-        Calculate vapor quality from entropy
-
-        Args:
-            s: Mixture entropy in kJ/kgK
-            s_f: Liquid entropy in kJ/kgK
-            s_g: Vapor entropy in kJ/kgK
-
-        Returns:
-            x: Vapor quality (0 to 1)
-        """
+        """Vapour quality from entropy; not clipped, so outside 0-1 for a single phase."""
         return (s - s_f) / (s_g - s_f)
 
 
 def _preserve_input_shape(method):
     """Return size-1 *array* inputs as arrays of the same shape.
 
-    ``CoolPropFluid._vectorize_coolprop`` hands back a Python float whenever
-    both of its inputs hold a single value, so a one-site array such as
-    ``np.array([28.0])`` used to come back as a float while ``np.array([28.0,
-    27.0])`` came back as an array. Downstream, ``otec_sizing`` then returned
-    a mix of floats and arrays for a single site and ``plant['m_WW_nom'][0]``
-    raised ``TypeError``. True scalars still return a float.
+    ``CoolPropFluid._vectorize_coolprop`` returns a Python float when both
+    of its inputs hold a single value; this turns it back into an array for
+    a one-element array input such as ``np.array([28.0])``, so a one-site
+    run gets arrays like any other. True scalars still return a float.
     """
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -217,16 +109,16 @@ def _preserve_input_shape(method):
 
 
 class CoolPropFluid(WorkingFluid):
-    """
-    Working fluid using CoolProp library for accurate properties
-    """
+    """Working fluid with properties from CoolProp."""
 
     def __init__(self, fluid_name, coolprop_name=None):
         """
         Args:
-            fluid_name: Display name (e.g., 'Ammonia')
-            coolprop_name: CoolProp identifier (e.g., 'NH3')
-                          If None, uses fluid_name
+            fluid_name: Display name (e.g. 'Ammonia')
+            coolprop_name: CoolProp identifier (e.g. 'NH3'); defaults to
+                fluid_name
+
+        Raises ImportError if CoolProp is not installed.
         """
         super().__init__(fluid_name)
 
@@ -235,7 +127,6 @@ class CoolPropFluid(WorkingFluid):
 
         self.coolprop_name = coolprop_name if coolprop_name else fluid_name
 
-        # Get critical properties
         self.critical_temp = CP.PropsSI('Tcrit', self.coolprop_name)
         self.critical_pressure = CP.PropsSI('Pcrit', self.coolprop_name)
         self.molecular_weight = CP.PropsSI('M', self.coolprop_name) * 1000  # kg/kmol
@@ -243,32 +134,24 @@ class CoolPropFluid(WorkingFluid):
     def _vectorize_coolprop(self, prop, input1_name, input1_val, input2_name, input2_val):
         """Vectorized CoolProp ``PropsSI`` call.
 
-        CoolProp >= 7.x accepts 1-D numpy arrays directly for either input
-        and does the iteration in C. Earlier OTEX versions used a Python
-        list comprehension here, which dominated runtime for multi-year
-        runs (millions of single-element calls). This implementation
-        flattens N-D inputs before the call and restores the original
-        shape afterwards.
+        CoolProp >= 7 takes 1-D arrays for either input and loops in C.
+        N-D inputs are flattened for the call and the result reshaped.
+        Returns a Python float when both inputs hold one value; raises
+        ``ValueError`` when two array inputs differ in shape.
 
-        NOTE: callers must mask out NaN values before invoking this
-        function. CoolProp 7.2.0 segfaults when its vectorised PropsSI
-        receives NaN input. All current callers in this module already
-        do that masking.
+        Callers must mask out NaN first: CoolProp 7.2.0 segfaults on NaN
+        input.
         """
         input1_arr = np.atleast_1d(input1_val)
         input2_arr = np.atleast_1d(input2_val)
 
-        # Empty input → empty output (no CoolProp call). Checked first: an
-        # empty array paired with a scalar otherwise reaches the scalar
-        # branch below and fails indexing element 0.
+        # Before the scalar branch, which would fail to index an empty array.
         if input1_arr.size == 0:
             return np.empty(input1_arr.shape, dtype=np.float64)
         if input2_arr.size == 0:
             return np.empty(input2_arr.shape, dtype=np.float64)
 
-        # Determine the output shape. When one input is broadcast against
-        # the other, the non-scalar shape wins. When both are arrays they
-        # must already have matching shapes (CoolProp does element-wise).
+        # The array input sets the output shape; two arrays must match.
         if input1_arr.size > 1 and input2_arr.size > 1:
             if input1_arr.shape != input2_arr.shape:
                 raise ValueError(
@@ -281,7 +164,6 @@ class CoolPropFluid(WorkingFluid):
         elif input2_arr.size > 1:
             original_shape = input2_arr.shape
         else:
-            # Both scalar: return a Python float for backward compatibility.
             return CP.PropsSI(
                 prop,
                 input1_name, float(input1_arr.flat[0]),
@@ -289,8 +171,7 @@ class CoolPropFluid(WorkingFluid):
                 self.coolprop_name,
             )
 
-        # CoolProp.PropsSI requires 1-D inputs; flatten and reshape back.
-        # When one input is scalar pass it as a Python float (broadcast).
+        # A single value goes in as a float and broadcasts against the array.
         if input1_arr.size == 1:
             arg1 = float(input1_arr.flat[0])
         else:
@@ -311,11 +192,9 @@ class CoolPropFluid(WorkingFluid):
         T_arr = np.atleast_1d(T)
         T_K = T_arr + 273.15
 
-        # Handle nan values
+        # CoolProp segfaults on NaN: solve only the valid elements.
         if np.any(np.isnan(T_K)):
-            # Create output array with same shape, filled with nan
             p_Pa = np.full_like(T_K, np.nan)
-            # Only compute for valid (non-nan) values
             valid_mask = ~np.isnan(T_K)
             if np.any(valid_mask):
                 p_Pa[valid_mask] = self._vectorize_coolprop('P', 'T', T_K[valid_mask], 'Q', 0)
@@ -330,11 +209,8 @@ class CoolPropFluid(WorkingFluid):
         p_arr = np.atleast_1d(p)
         p_Pa = p_arr * 1e5
 
-        # Handle nan values
         if np.any(np.isnan(p_Pa)):
-            # Create output array with same shape, filled with nan
             T_K = np.full_like(p_Pa, np.nan)
-            # Only compute for valid (non-nan) values
             valid_mask = ~np.isnan(p_Pa)
             if np.any(valid_mask):
                 T_K[valid_mask] = self._vectorize_coolprop('T', 'P', p_Pa[valid_mask], 'Q', 0)
@@ -349,7 +225,6 @@ class CoolPropFluid(WorkingFluid):
         if T is not None:
             T_arr = np.atleast_1d(T)
             T_K = T_arr + 273.15
-            # Handle nan values
             if np.any(np.isnan(T_K)):
                 h_J = np.full_like(T_K, np.nan)
                 valid_mask = ~np.isnan(T_K)
@@ -360,7 +235,6 @@ class CoolPropFluid(WorkingFluid):
         elif p is not None:
             p_arr = np.atleast_1d(p)
             p_Pa = p_arr * 1e5
-            # Handle nan values
             if np.any(np.isnan(p_Pa)):
                 h_J = np.full_like(p_Pa, np.nan)
                 valid_mask = ~np.isnan(p_Pa)
@@ -378,7 +252,6 @@ class CoolPropFluid(WorkingFluid):
         if T is not None:
             T_arr = np.atleast_1d(T)
             T_K = T_arr + 273.15
-            # Handle nan values
             if np.any(np.isnan(T_K)):
                 h_J = np.full_like(T_K, np.nan)
                 valid_mask = ~np.isnan(T_K)
@@ -389,7 +262,6 @@ class CoolPropFluid(WorkingFluid):
         elif p is not None:
             p_arr = np.atleast_1d(p)
             p_Pa = p_arr * 1e5
-            # Handle nan values
             if np.any(np.isnan(p_Pa)):
                 h_J = np.full_like(p_Pa, np.nan)
                 valid_mask = ~np.isnan(p_Pa)
@@ -407,7 +279,6 @@ class CoolPropFluid(WorkingFluid):
         if T is not None:
             T_arr = np.atleast_1d(T)
             T_K = T_arr + 273.15
-            # Handle nan values
             if np.any(np.isnan(T_K)):
                 s_J = np.full_like(T_K, np.nan)
                 valid_mask = ~np.isnan(T_K)
@@ -418,7 +289,6 @@ class CoolPropFluid(WorkingFluid):
         elif p is not None:
             p_arr = np.atleast_1d(p)
             p_Pa = p_arr * 1e5
-            # Handle nan values
             if np.any(np.isnan(p_Pa)):
                 s_J = np.full_like(p_Pa, np.nan)
                 valid_mask = ~np.isnan(p_Pa)
@@ -436,7 +306,6 @@ class CoolPropFluid(WorkingFluid):
         if T is not None:
             T_arr = np.atleast_1d(T)
             T_K = T_arr + 273.15
-            # Handle nan values
             if np.any(np.isnan(T_K)):
                 s_J = np.full_like(T_K, np.nan)
                 valid_mask = ~np.isnan(T_K)
@@ -447,7 +316,6 @@ class CoolPropFluid(WorkingFluid):
         elif p is not None:
             p_arr = np.atleast_1d(p)
             p_Pa = p_arr * 1e5
-            # Handle nan values
             if np.any(np.isnan(p_Pa)):
                 s_J = np.full_like(p_Pa, np.nan)
                 valid_mask = ~np.isnan(p_Pa)
@@ -465,7 +333,6 @@ class CoolPropFluid(WorkingFluid):
         if T is not None:
             T_arr = np.atleast_1d(T)
             T_K = T_arr + 273.15
-            # Handle nan values
             if np.any(np.isnan(T_K)):
                 rho = np.full_like(T_K, np.nan)
                 valid_mask = ~np.isnan(T_K)
@@ -476,7 +343,6 @@ class CoolPropFluid(WorkingFluid):
         elif p is not None:
             p_arr = np.atleast_1d(p)
             p_Pa = p_arr * 1e5
-            # Handle nan values
             if np.any(np.isnan(p_Pa)):
                 rho = np.full_like(p_Pa, np.nan)
                 valid_mask = ~np.isnan(p_Pa)
@@ -491,9 +357,8 @@ class CoolPropFluid(WorkingFluid):
 
 class PolynomialAmmonia(WorkingFluid):
     """
-    Ammonia using polynomial correlations (original OTEX implementation)
-    Fast but less accurate than CoolProp
-    Valid range: approximately 0-40°C
+    Ammonia from polynomial correlations, valid from about 0 to 40 °C.
+    Faster but less accurate than CoolProp.
     """
 
     def __init__(self):
@@ -514,13 +379,12 @@ class PolynomialAmmonia(WorkingFluid):
     def saturation_temperature(self, p):
         """
         Inverse of saturation pressure (numerical solution)
-        p in bar, returns T in Celsius, same shape as ``p`` (NaN for NaN)
+        p in bar, returns T in Celsius, same shape as ``p`` but at least
+        1-D (NaN for NaN)
 
         The cubic increases everywhere (its derivative has no real root),
         so Newton's method from the linear approximation finds the one
-        root. It used to run ``fsolve`` element by element over the first
-        axis, which for a 2-D ``p`` gave every row the temperature of its
-        first element.
+        root.
         """
         p = np.asarray(p, dtype=float)
         T = (p - 4.25739601) / 0.1695763
@@ -598,8 +462,6 @@ class PolynomialAmmonia(WorkingFluid):
         Density of saturated liquid NH3
         Returns rho in kg/m3
         """
-        # Simple correlation for NH3 liquid density
-        # Based on temperature (pressure has small effect on liquid density)
         if T is not None:
             T_val = np.atleast_1d(T)
         elif p is not None:
@@ -607,27 +469,26 @@ class PolynomialAmmonia(WorkingFluid):
         else:
             raise ValueError("Must provide either T or p")
 
-        # Linear approximation: rho decreases with temperature
-        # At 0°C: ~640 kg/m3, at 40°C: ~600 kg/m3
-        rho = 640 - 1.0 * T_val
-        return rho
+        # Fit to CoolProp, within 0.15 kg/m3 from -10 to 50 °C.
+        return 638.70 - 1.3511 * T_val - 0.003205 * T_val**2
 
 
 def get_working_fluid(fluid_type='ammonia', use_coolprop=True):
     """
-    Factory function to get a working fluid instance
+    Working fluid by name.
 
     Args:
-        fluid_type: Type of fluid ('ammonia', 'r134a', 'r245fa', 'propane', 'isobutane')
-        use_coolprop: If True, use CoolProp (if available), else use polynomial
+        fluid_type: 'ammonia', 'r134a', 'r245fa', 'propane' or 'isobutane'
+            (case-insensitive)
+        use_coolprop: Use CoolProp if it is installed; otherwise, or if
+            False, the ammonia polynomials
 
-    Returns:
-        WorkingFluid instance
+    Raises ValueError for an unknown fluid, or for a fluid other than
+    ammonia without CoolProp.
     """
 
     fluid_type = fluid_type.lower()
 
-    # If CoolProp requested and available
     if use_coolprop and COOLPROP_AVAILABLE:
         fluid_map = {
             'ammonia': ('Ammonia', 'NH3'),
@@ -643,7 +504,6 @@ def get_working_fluid(fluid_type='ammonia', use_coolprop=True):
         else:
             raise ValueError(f"Unknown fluid type: {fluid_type}")
 
-    # Fallback to polynomial correlations
     else:
         if fluid_type == 'ammonia':
             return PolynomialAmmonia()
@@ -684,44 +544,3 @@ def water_saturation_temperature(p):
     D = 2 * G / (-F - np.sqrt(F**2 - 4 * E * G))
     T = (n[9] + D - np.sqrt((n[9] + D)**2 - 4 * (n[8] + n[9] * D))) / 2 - 273.15
     return float(T) if np.ndim(p) == 0 else T
-
-
-if __name__ == "__main__":
-    # Test the working fluids module
-    print("Testing Working Fluids Module\n")
-    print("="*60)
-
-    # Test polynomial ammonia (always available)
-    print("\n1. Testing Polynomial Ammonia:")
-    nh3_poly = PolynomialAmmonia()
-    T_test = np.array([5, 10, 15, 20, 25])
-    p_sat = nh3_poly.saturation_pressure(T_test)
-    print(f"Temperature [°C]: {T_test}")
-    print(f"Sat. Pressure [bar]: {p_sat}")
-    print(f"Vapor Enthalpy [kJ/kg]: {nh3_poly.enthalpy_vapor(T=T_test)}")
-    print(f"Liquid Density [kg/m3]: {nh3_poly.density_liquid(T=T_test)}")
-
-    # Test CoolProp if available
-    if COOLPROP_AVAILABLE:
-        print("\n2. Testing CoolProp Ammonia:")
-        nh3_cp = CoolPropFluid('Ammonia', 'NH3')
-        p_sat_cp = nh3_cp.saturation_pressure(T_test)
-        print(f"Temperature [°C]: {T_test}")
-        print(f"Sat. Pressure [bar]: {p_sat_cp}")
-        print(f"Vapor Enthalpy [kJ/kg]: {nh3_cp.enthalpy_vapor(T=T_test)}")
-        print(f"Liquid Density [kg/m3]: {nh3_cp.density_liquid(T=T_test)}")
-
-        print("\n3. Comparison (Polynomial vs CoolProp):")
-        print(f"Pressure difference: {np.abs(p_sat - p_sat_cp).max():.4f} bar (max)")
-
-        print("\n4. Testing other fluids with CoolProp:")
-        for fluid in ['r134a', 'propane']:
-            f = get_working_fluid(fluid, use_coolprop=True)
-            print(f"\n{f.name}:")
-            print(f"  Sat. Pressure at 20°C: {f.saturation_pressure(20)[0]:.3f} bar")
-            print(f"  Vapor Enthalpy at 20°C: {f.enthalpy_vapor(T=20)[0]:.2f} kJ/kg")
-    else:
-        print("\nCoolProp not available. Install with: pip install CoolProp")
-
-    print("\n" + "="*60)
-    print("Testing complete!")

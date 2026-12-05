@@ -1,8 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-OTEX Core Module
-Thermodynamic cycles, working fluids, and mixture properties.
-"""
+"""Thermodynamic cycles, working fluids and ammonia-water mixture properties."""
 
 from .cycles import (
     ThermodynamicCycle,
@@ -25,7 +22,6 @@ from .fluids import (
 from .mixtures import AmmoniaWaterMixture
 
 __all__ = [
-    # Cycles
     "ThermodynamicCycle",
     "RankineClosedCycle",
     "RankineOpenCycle",
@@ -33,12 +29,10 @@ __all__ = [
     "KalinaCycle",
     "UeharaCycle",
     "get_thermodynamic_cycle",
-    # Fluids
     "WorkingFluid",
     "CoolPropFluid",
     "PolynomialAmmonia",
     "get_working_fluid",
     "COOLPROP_AVAILABLE",
-    # Mixtures
     "AmmoniaWaterMixture",
 ]

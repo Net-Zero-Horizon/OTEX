@@ -44,9 +44,8 @@ from ..economics.costs import capex_opex_lcoe
 from .sizing import otec_sizing
 
 
-# Default search grids: coarse enough to run quickly, dense enough that
-# the local refinement usually lands within 1 % of the true optimum. Users
-# can pass their own via keyword.
+# Default search grids; with the local refinement they usually land within
+# 1 % of the true optimum.
 _DEFAULT_X_BASIC = (0.80, 0.85, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98)
 _DEFAULT_F = (0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8)
 # The ranges of ``TemperatureDeltas`` (otex.config), in 1 K steps; the
@@ -57,11 +56,8 @@ _DEFAULT_PINCH = (0.5, 1.0, 1.5, 2.0)
 # Extraction pressure of the Uehara cycle, as a fraction of the way from
 # the condenser pressure to the evaporator pressure (ignored for Kalina).
 _DEFAULT_EXTRACTION = (0.1, 0.2, 0.3, 0.5)
-# Condenser pressure as a multiple of the one the pinch analysis gives
-# (the bubble pressure of the solution at the coldest condenser outlet the
-# cold seawater allows). Values above 1.0 raise the back pressure and
-# leave a larger condenser pinch; below 1.0 the absorber outlet would have
-# to be colder than the seawater allows, so those are rejected.
+# Condenser pressure as a multiple of the one the pinch analysis gives.
+# Values above 1.0 leave a larger condenser pinch; values below are rejected.
 _DEFAULT_P_COND_FRAC = (1.00,)
 
 _OBJECTIVES = ('lcoe', 'p_net')
@@ -136,7 +132,7 @@ def optimize_kalina_design(
     extraction_grid: Optional[Sequence[float]] = None,
     refine: bool = True,
 ) -> Dict[str, Any]:
-    """Grid search + local refinement for the design point with the
+    """Grid search and local refinement for the design point with the
     lowest LCOE (or the highest net power).
 
     Parameters
@@ -145,7 +141,7 @@ def optimize_kalina_design(
         Warm and cold seawater inlet temperatures [°C].
     inputs : dict
         The runtime inputs dict from :func:`otex.config.parameters_and_constants`
-        or :meth:`OTEXConfig.to_dict`. Its ``p_gross`` sets the design
+        or :meth:`OTEXConfig.to_legacy_dict`. Its ``p_gross`` sets the design
         capacity and its ``eff_trans`` the transmission efficiency.
     dist_shore : float, optional
         Distance to shore [km], which sets the cost of the export cable.
@@ -190,10 +186,10 @@ def optimize_kalina_design(
         ``P_net_kW`` (float, positive = output),
         ``x_basic``, ``f``, ``del_T_WW``, ``del_T_CW``,
         ``pinch_evap_K``, ``pinch_cond_K``, ``p_cond_frac`` and, for the
-        Uehara cycle, ``extraction`` — the optimal design variables,
-        ``plant`` — the sized-plant dict from :func:`otec_sizing` at the
-        optimum (one-element arrays),
-        ``n_evals`` — count of designs sized.
+        Uehara cycle, ``extraction``: the optimal design variables;
+        ``plant``: the sized-plant dict from :func:`otec_sizing` at the
+        optimum (one-element arrays);
+        ``n_evals``: count of designs sized.
     """
     if objective not in _OBJECTIVES:
         raise ValueError(f"objective must be one of {_OBJECTIVES}, got {objective!r}")

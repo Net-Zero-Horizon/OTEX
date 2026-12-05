@@ -18,7 +18,7 @@ import warnings
 
 import numpy as np
 
-from .cost_schemes import CostScheme, get_cost_scheme
+from .cost_schemes import get_cost_scheme
 from .degradation import (
     DegradationConfig,
     OpexEscalationConfig,
@@ -32,26 +32,41 @@ def _hours_in_year(year: int) -> int:
     """Local copy of otex.config.hours_in_year to avoid a circular import."""
     return 8784 if calendar.isleap(year) else 8760
 
+
+def transmission_efficiency(dist_shore, threshold_AC_DC=50.0):
+    """Transmission efficiency from plant to grid for a distance to shore in km.
+
+    AC cables up to ``threshold_AC_DC`` km, DC beyond it (Fragoso Rodrigues,
+    2016).
+    """
+    dist_shore = np.asarray(dist_shore, dtype=np.float64)
+    use_ac = dist_shore <= threshold_AC_DC
+    eff_trans = np.empty(np.shape(dist_shore),dtype=np.float64)
+    eff_trans[use_ac] = 0.979-1*10**-6*dist_shore[use_ac]**2-9*10**-5*dist_shore[use_ac]
+    eff_trans[~use_ac] = 0.964-8*10**-5*dist_shore[~use_ac]
+    return eff_trans
+
 def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
     """
-    Calculate CAPEX, OPEX, and LCOE for OTEC plant
+    CAPEX, OPEX and LCOE of sized OTEC plants.
 
-    Extended to support:
-    - Uncertainty analysis through cost multipliers in inputs
-    - Onshore vs offshore installations
-    - Custom cost schemes via CostScheme objects
-
-    Cost multipliers:
-    - capex_turbine_factor, capex_HX_factor, etc.: Multiply base costs
-    - opex_factor: Multiply OPEX rate
+    Optional multipliers in ``inputs`` (1.0 when absent):
+    ``capex_turbine_factor``, ``capex_HX_factor``, ``capex_pump_factor``,
+    ``capex_pipes_factor``, ``capex_structure_factor``,
+    ``capex_cable_factor``, ``capex_deploy_factor`` scale the component
+    costs, ``opex_factor`` the OPEX rate. The siting inputs
+    (``ais_density_pct``, ``pga_475``, ``cyclone_freq_per_yr`` with the
+    ``siting_*`` weights) add risk multipliers.
 
     Installation type (inputs['installation_type']):
     - 'offshore': Floating platform with mooring (default)
-    - 'onshore': Land-based installation with intake/outfall pipelines
+    - 'onshore': On the coast; the sizing already priced and pumped the
+      cold-water pipe out to the site (:func:`otex.plant.pipes.pipe_lengths`)
 
     Args:
-        otec_plant_nom: Nominal plant design dictionary
-        inputs: Parameters including cost factors and installation_type
+        otec_plant_nom: Sized plant from :func:`otex.plant.sizing.otec_sizing`.
+        inputs: Runtime inputs; needs ``dist_shore`` [km], ``crf`` and
+            ``availability_factor``.
         cost_level: 'low_cost', 'high_cost', or a CostScheme object.
             Use a CostScheme to define fully custom cost parameters or
             derive one from a built-in scheme with dataclasses.replace():
@@ -60,13 +75,15 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
                 scheme = replace(LOW_COST, turbine_coeff=400)
 
     Returns:
-        CAPEX_OPEX_dict: Dictionary with component costs
-        CAPEX_total: Total CAPEX
-        OPEX: Annual OPEX
-        LCOE_nom: Levelized cost of energy
-    """
+        CAPEX_OPEX_dict: Component costs [USD] per site, with OPEX, LCOE and
+            the installation type.
+        CAPEX_total: Total CAPEX [USD]
+        OPEX: Annual OPEX [USD/yr]
+        LCOE_nom: LCOE at the design point [ct/kWh]
 
-    ## Unpack results from otec_steady_state
+    Raises:
+        ValueError: an LCOE is zero or negative.
+    """
 
     p_gross = otec_plant_nom['p_gross_nom']
     p_pump_total = otec_plant_nom['p_pump_total_nom']
@@ -80,10 +97,9 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
 
     dist_shore = inputs['dist_shore']
 
-    # Get installation type (default to offshore for backward compatibility)
     installation_type = inputs.get('installation_type', 'offshore')
 
-    # Get uncertainty multipliers (default = 1.0 if not provided)
+    # Uncertainty multipliers
     turbine_factor = inputs.get('capex_turbine_factor', 1.0)
     hx_factor = inputs.get('capex_HX_factor', 1.0)
     pump_factor = inputs.get('capex_pump_factor', 1.0)
@@ -93,10 +109,8 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
     deploy_factor = inputs.get('capex_deploy_factor', 1.0)
     opex_factor = inputs.get('opex_factor', 1.0)
 
-    # Siting-based risk multipliers (default = 1.0 if not provided / disabled).
-    # AIS density penalizes BOTH CAPEX and OPEX, proportional to its percentile.
-    # Seismic hazard (PGA) penalizes CAPEX only (structural design margins).
-    # Cyclone frequency penalizes OPEX only (insurance + downtime).
+    # Siting risk multipliers, 1.0 without siting data. Shipping density (AIS)
+    # raises CAPEX and OPEX, seismic hazard (PGA) CAPEX, cyclones OPEX.
     ais_pct = np.asarray(inputs.get('ais_density_pct', 0.0), dtype=np.float64)
     pga_g   = np.asarray(inputs.get('pga_475', 0.0), dtype=np.float64)
     cyc_yr  = np.asarray(inputs.get('cyclone_freq_per_yr', 0.0), dtype=np.float64)
@@ -126,91 +140,34 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
     capex_controls  = scheme.controls_coeff  * (scheme.controls_ref_power  / -p_gross)      ** scheme.controls_exp
     capex_extra     = scheme.capex_extra_fraction
     opex            = scheme.opex_fraction   * opex_factor
-    
-    # ===========================================================================
-    # INSTALLATION TYPE-SPECIFIC COST ADJUSTMENTS
-    # ===========================================================================
 
     if installation_type == 'onshore':
-        # ONSHORE INSTALLATION
-        # - No mooring needed (plant is on land)
-        # - Foundation/civil works instead of floating platform
-        # - Additional intake/outfall pipeline costs (must reach optimal offshore location)
-        # - Reduced deployment costs (no marine operations)
-        # - Minimal transmission cable costs (connected directly to grid)
-
-        # Structure costs become foundation/civil works (typically cheaper than offshore platform)
-        capex_structure_onshore = capex_structure * 0.4  # 40% of offshore structure cost
-        capex_deploy_onshore = capex_deploy * 0.3  # 30% of offshore deployment (simpler installation)
-
-        # Additional pipeline costs to reach optimal offshore point
-        # Pipes must extend from shore to the offshore location
-        # Cost includes: intake pipeline, outfall pipeline, trenching, installation
-        #
-        # Reference costs for submarine HDPE pipelines:
-        # - Large diameter (1.5-2m) HDPE pipe: ~$2-4M/km installed
-        # - Trenching and burial: ~$1-2M/km
-        # - Total per pipeline: ~$4-5M/km
-        # - For intake + outfall (2 pipelines): ~$8-10M/km
-        #
-        # For a 100 MW plant, this is a FIXED cost, not scaled by capacity
-        # Larger plants need larger pipes but cost doesn't scale linearly with power
-        #
-        # Cost model: Base cost + scaling factor for plant size
-        # Base: $8M/km for both pipelines
-        # Scaling: mild increase for larger plants (sqrt scaling)
-        plant_size_MW = -p_gross / 1000  # Convert kW to MW
-        size_scaling = np.sqrt(plant_size_MW / 100)  # Normalized to 100 MW plant
-        size_scaling = np.clip(size_scaling, 0.7, 1.5)  # Bound the scaling factor
-
-        # Pipeline cost per km (both intake and outfall) in $M/km
-        pipeline_cost_per_km = 8.0 * size_scaling * pipes_factor  # $8M/km base for 100MW plant
-
-        # Total pipeline cost in $ (not $/kW!)
-        CAPEX_intake_outfall = pipeline_cost_per_km * dist_shore * 1e6  # Convert $M to $
-
-        # Cable costs minimal for onshore (short connection to grid)
-        # Fixed cost ~$50-100/kW for short grid connection
-        capex_cable_onshore = 75 * cable_factor  # $/kW
-
-        # Additional pipe mass for intake/outfall pipelines
-        # Large diameter HDPE: ~200-400 kg/m per pipeline (varies with diameter)
-        # For 100 MW plant: ~300 kg/m per pipeline
-        pipe_mass_per_m = 300 * size_scaling  # kg/m per pipeline
-        additional_pipe_mass = dist_shore * 1000 * pipe_mass_per_m * 2  # 2 pipelines, dist in km
-
-        # Additional pumping head for longer pipelines
-        # Each km adds ~1-2m of friction head loss
-        pump_head_factor = 1 + 0.01 * dist_shore  # 1% increase per km
+        # On land: foundation instead of a moored platform, simpler
+        # deployment and a short grid connection.
+        capex_structure_onshore = capex_structure * 0.4  # 40 % of the offshore structure
+        capex_deploy_onshore = capex_deploy * 0.3  # 30 % of the offshore deployment
+        capex_cable_onshore = 75 * cable_factor  # USD/kW, short grid connection (50-100)
 
         CAPEX_turbine = capex_turbine*-p_gross
         CAPEX_evap = capex_HX*A_evap
         CAPEX_cond = capex_HX*A_cond
-        CAPEX_pump = capex_pump*p_pump_total * pump_head_factor  # Scale with distance
-        CAPEX_pipes = capex_pipes*(m_pipes_WW+m_pipes_CW+additional_pipe_mass)
+        CAPEX_pump = capex_pump*p_pump_total
+        CAPEX_pipes = capex_pipes*(m_pipes_WW+m_pipes_CW)
         CAPEX_cable = capex_cable_onshore*-p_gross
         CAPEX_structure = capex_structure_onshore*(-p_gross)
         CAPEX_deploy = capex_deploy_onshore*(-p_gross)
         CAPEX_man = capex_controls*(-p_gross)
 
-        # For onshore, structure breakdown is different
-        CAPEX_mooring = np.zeros(np.shape(dist_shore))  # No mooring needed
-        CAPEX_platform = CAPEX_structure  # All structure cost is foundation/civil works
+        CAPEX_mooring = np.zeros(np.shape(dist_shore))
+        CAPEX_platform = CAPEX_structure  # foundation and civil works
 
     else:
-        # OFFSHORE INSTALLATION (default)
-        # - Floating platform with mooring system
-        # - Marine deployment operations
-        # - Submarine transmission cables
-        # - Plant located at optimal offshore point
-
+        # Floating platform with mooring and a submarine export cable.
         capex_cable = np.empty(np.shape(dist_shore),dtype=np.float64)
-        # AC cables for distances below or equal to 50 km, source: Bosch et al. (2019), costs converted from US$(2016) to US$(2021) with conversion factor 1.10411)
-        # The AC/DC switch follows ``threshold_AC_DC`` (default 50 km), the
-        # same one used for the transmission efficiency; it was hardcoded here.
+        # Cable cost [USD/kW] from Bosch et al. (2019), converted from USD 2016
+        # to USD 2021 (x 1.10411). AC up to threshold_AC_DC (default 50 km), DC beyond.
         use_ac = dist_shore <= inputs.get('threshold_AC_DC', 50.0)
         capex_cable[use_ac] = (8.5*dist_shore[use_ac]+56.8)*1.10411 * cable_factor
-        # DC cables for distances beyond 50 km, source: Bosch et al. (2019), costs converted from US$(2016) to US$(2021) with conversion factor 1.10411)
         capex_cable[~use_ac] = (2.2*dist_shore[~use_ac]+387.8)*1.10411 * cable_factor
 
         CAPEX_turbine = capex_turbine*-p_gross
@@ -222,40 +179,26 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
         CAPEX_structure = capex_structure*(-p_gross)
         CAPEX_deploy = capex_deploy*(-p_gross)
         CAPEX_man = capex_controls*(-p_gross)
-        CAPEX_intake_outfall = np.zeros(np.shape(dist_shore))  # No additional intake/outfall needed
 
         CAPEX_mooring = CAPEX_structure / 4
         CAPEX_platform = 3* CAPEX_structure / 4
 
-    # ===========================================================================
-    # COMMON CALCULATIONS (both onshore and offshore)
-    # ===========================================================================
-
-    CAPEX_wo_extra = CAPEX_turbine + CAPEX_evap + CAPEX_cond + CAPEX_pump + CAPEX_pipes + CAPEX_cable + CAPEX_structure + CAPEX_deploy + CAPEX_man + CAPEX_intake_outfall
+    CAPEX_wo_extra = CAPEX_turbine + CAPEX_evap + CAPEX_cond + CAPEX_pump + CAPEX_pipes + CAPEX_cable + CAPEX_structure + CAPEX_deploy + CAPEX_man
     CAPEX_extra = CAPEX_wo_extra*capex_extra
 
     CAPEX_total_base = CAPEX_wo_extra+CAPEX_extra
 
-    # Apply siting-based risk multipliers. The AIS contribution is shared by
-    # both factors, while seismic affects only CAPEX and cyclone only OPEX.
-    # Both multipliers operate on the SAME pre-hazard base to avoid
-    # double-counting the AIS penalty through OPEX = fraction * CAPEX.
+    # Both risk multipliers apply to the CAPEX before risk, so OPEX (a
+    # fraction of CAPEX) does not count the AIS penalty twice.
     CAPEX_total = CAPEX_total_base * capex_risk_mult
     OPEX = CAPEX_total_base * opex * opex_risk_mult
 
     LCOE_nom = (CAPEX_total*inputs['crf']+OPEX)*100/(-p_net*inputs['availability_factor']*8760) # LCOE in ct/kWh 
     
-    # Per-site entries of the returned dict.
-    #
-    # Regional and optimiser runs pass 2-D ``dist_shore`` / ``eff_trans`` of
-    # shape (1, n_sites), so every term they touch is (1, n_sites) and loses
-    # its leading axis here, while CAPEX_pump and CAPEX_pipes follow the 1-D
-    # sizing arrays and are already (n_sites,).
-    #
-    # Standalone calls with 1-D inputs have no leading axis. One site gives
-    # plain floats (so ``f"{costs['pump_CAPEX']:,.1f}"`` works); several
-    # sites give (n_sites,) vectors. Blindly taking ``[0]`` there used to
-    # return the first site only for most components.
+    # Per-site entries. Regional and optimiser runs pass (1, n_sites) inputs,
+    # so most terms lose that leading axis here; CAPEX_pump and CAPEX_pipes
+    # follow the sizing arrays and are already (n_sites,). With 1-D inputs,
+    # one site gives plain floats and several give (n_sites,) arrays.
     lead_ndim = np.ndim(CAPEX_total)
     multi_site_1d = lead_ndim == 1 and np.size(CAPEX_total) > 1
 
@@ -272,42 +215,27 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
     'cond_CAPEX': _per_site(CAPEX_cond),
     'pump_CAPEX': _per_site(CAPEX_pump),
     'pipes_CAPEX': _per_site(CAPEX_pipes),
-    # 'structure_CAPEX': CAPEX_structure[0],
     'mooring_CAPEX': _per_site(CAPEX_mooring),
     'platform_CAPEX': _per_site(CAPEX_platform),
     'deploy_CAPEX': _per_site(CAPEX_deploy),
     'man_CAPEX': _per_site(CAPEX_man),
     'cable_CAPEX': _per_site(CAPEX_cable),
-    'intake_outfall_CAPEX': _per_site(CAPEX_intake_outfall),  # New: for onshore installations
     'extra_CAPEX': _per_site(CAPEX_extra),
     'OPEX': _per_site(OPEX),
     'LCOE': _per_site(LCOE_nom),
-    'installation_type': installation_type  # Record which type was used
+    'installation_type': installation_type
 }
-    # np.where(LCOE_nom < 0)
-    # CAPEX_total[0,1061]
-    # OPEX[0,1061]
-    # p_net[0,1061]
-    # LCOE_nom[0,1061]
-    # a = T_WW_profiles[:,1061]
-    
     if np.any(LCOE_nom <= 0):
         raise ValueError('Invalid LCOE found, please check inputs.')
-    else:
-        pass
-    
-    # print(LCOE_nom)
-    # print(len(LCOE_nom[0]))
     return CAPEX_OPEX_dict,CAPEX_total,OPEX,LCOE_nom
 
 def lcoe_npv(otec_plant_nom, inputs, p_net_by_year, years):
-    """Levelized Cost of Energy via per-year NPV cashflows.
+    """Levelized cost of energy from discounted yearly cashflows.
 
-    Replaces the legacy single-rate CRF formula with an explicit discounted
-    cashflow over the project lifetime. Supports configurable degradation
-    (constant / logistic / step) and OPEX escalation (flat / fixed_rate /
-    indexed) models. Years that fall outside the simulated range are
-    filled by **cyclically replicating** the simulated pattern.
+    Discounts CAPEX, OPEX and energy over the project lifetime, with the
+    degradation (constant / logistic / step) and OPEX escalation (flat /
+    fixed_rate / indexed) models of the inputs. Years beyond the simulated
+    ones repeat the simulated years cyclically.
 
     Formula
     -------
@@ -315,13 +243,13 @@ def lcoe_npv(otec_plant_nom, inputs, p_net_by_year, years):
 
         E(t) = -P_mean_year(t) * availability * hours(year_t) * deg(t)
 
-    Annual OPEX in year *t* ($):
+    Annual OPEX in year *t* (USD):
 
         OPEX(t) = OPEX_year_0 * esc(t)
 
-    LCOE (¢/kWh):
+    LCOE (¢/kWh), with t = 1..lifetime (cashflows at year end):
 
-        LCOE = 100 * (CAPEX + Σ_t OPEX(t) / (1+r)^t) / Σ_t E(t) / (1+r)^t
+        LCOE = 100 * (CAPEX + Σ_t OPEX(t) / (1+r)^t) / Σ_t (E(t) / (1+r)^t)
 
     Parameters
     ----------
@@ -329,15 +257,14 @@ def lcoe_npv(otec_plant_nom, inputs, p_net_by_year, years):
         Must contain ``CAPEX`` and ``OPEX`` (year-0 OPEX), as populated by
         :func:`capex_opex_lcoe`.
     inputs : dict
-        Legacy input dict. Reads ``availability_factor``,
+        Runtime inputs. Reads ``availability_factor``,
         ``discount_rate``, ``lifetime``, ``degradation_config``,
         ``opex_escalation_config``.
     p_net_by_year : np.ndarray
         Mean power per (simulated_year, site), shape ``(n_sim, n_sites)``.
         Sign convention: negative = output.
     years : sequence of int
-        Calendar years aligned with rows of ``p_net_by_year`` (used to
-        correctly account for leap years inside the simulated window).
+        Calendar years of the rows of ``p_net_by_year``, for leap years.
 
     Returns
     -------
@@ -379,10 +306,8 @@ def lcoe_npv(otec_plant_nom, inputs, p_net_by_year, years):
 
     npv_energy = np.sum(energy * inv_disc, axis=0)                   # (n_sites,)
 
-    # CAPEX/OPEX from capex_opex_lcoe come back as (1, n_sites) because
-    # the siting risk multipliers are stored that way. Squeeze to 1-D so
-    # downstream broadcasting with (lifetime, 1) factors produces the
-    # expected (lifetime, n_sites) intermediate without spurious axes.
+    # CAPEX and OPEX are (1, n_sites) in regional runs; flatten them so the
+    # yearly factors broadcast to (lifetime, n_sites).
     capex = np.asarray(otec_plant_nom['CAPEX'], dtype=np.float64).ravel()
     opex_year0 = np.asarray(otec_plant_nom['OPEX'], dtype=np.float64).ravel()
     npv_opex = np.sum(opex_year0[None, :] * esc[:, None] * inv_disc, axis=0)
@@ -397,24 +322,22 @@ def lcoe_npv(otec_plant_nom, inputs, p_net_by_year, years):
 
 
 def lcoe_time_series(otec_plant_nom, inputs, p_net_ts, timestamp=None):
-    """Levelized cost of energy from a power-profile time series.
+    """Levelized cost of energy [ct/kWh] per site from a power time series.
 
-    When ``timestamp`` is provided, the function uses the multi-year NPV
-    formulation (:func:`lcoe_npv`). When omitted, it falls back to the
-    legacy single-rate annualisation that ships with versions <= 0.1.x and
-    emits a :class:`DeprecationWarning`.
+    With ``timestamp``, the NPV over the years (:func:`lcoe_npv`). Without
+    it, the mean power annualised with the capital recovery factor
+    (``inputs['crf']``, 8760 h/yr), with a :class:`DeprecationWarning`.
 
     Parameters
     ----------
     otec_plant_nom : dict
         Plant cost dict (must contain ``CAPEX`` and ``OPEX``).
     inputs : dict
-        Legacy parameter dict.
+        Runtime inputs.
     p_net_ts : np.ndarray
-        Power profile, shape ``(n_timesteps, n_sites)``.
+        Power profile [kW, negative = output], shape ``(n_timesteps, n_sites)``.
     timestamp : pd.DatetimeIndex or sequence of datetimes, optional
-        Time index aligned with ``p_net_ts`` axis 0. Required to enable
-        the NPV path; without it the legacy formula is used.
+        Time index aligned with ``p_net_ts`` axis 0.
     """
     if timestamp is not None:
         from .timeseries import aggregate_p_net_by_year
@@ -428,12 +351,16 @@ def lcoe_time_series(otec_plant_nom, inputs, p_net_ts, timestamp=None):
         DeprecationWarning,
         stacklevel=2,
     )
+    return lcoe_crf(otec_plant_nom, inputs, p_net_ts)
 
-    p_net_mean = np.nanmean(p_net_ts, axis=0)
-    # Legacy: assume 8760 h/yr (does not account for leap years or
-    # multi-year averaging).
-    e_mean_annual = -p_net_mean * 8760
 
+def lcoe_crf(otec_plant_nom, inputs, p_net_ts):
+    """Single-rate LCOE [ct/kWh] per site: CAPEX annualised with ``inputs['crf']``.
+
+    The mean of ``p_net_ts`` [kW, negative = output] over all its time
+    steps, 8760 h/yr, no degradation or OPEX escalation.
+    """
+    e_mean_annual = -np.nanmean(p_net_ts, axis=0) * 8760
     return (otec_plant_nom['CAPEX'] * inputs['crf'] + otec_plant_nom['OPEX']) * 100 / (
         e_mean_annual * inputs['availability_factor']
     )

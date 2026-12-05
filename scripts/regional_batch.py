@@ -1,19 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-OTEX Regional Batch Analysis
 Run OTEC analysis for multiple regions sequentially.
 
-This script is a thin batch driver around
-``otex.regional.run_regional_analysis``. The single-region pipeline
-lives in the package; this module only adds the iteration loop and
-optional demand-driven plant sizing.
+Batch driver around ``otex.regional.run_regional_analysis`` that adds the
+region loop and optional demand-driven plant sizing. Run
+``python scripts/regional_batch.py --help`` for options and examples.
 """
-
-import os
-import time
-
-import numpy as np
-import pandas as pd
 
 from otex.regional import run_regional_analysis
 
@@ -34,18 +26,12 @@ def run_region(
     Run OTEC analysis for a single region.
 
     Thin wrapper around :func:`otex.regional.run_regional_analysis`.
-    Kept for backward compatibility with code that imports this script.
 
     Args:
-        studied_region: Region name
         p_gross: Gross power output in kW (negative)
-        cost_level: 'low_cost' or 'high_cost'
         year: Single year (deprecated; use year_start/year_end).
         year_start: First simulated year, inclusive (default 2020).
         year_end: Last simulated year, inclusive (default year_start).
-        cycle_type: Thermodynamic cycle type
-        fluid_type: Working fluid type
-        use_coolprop: Whether to use CoolProp
         output_dir: Output base directory (default: ./Data_Results/)
 
     Returns:
@@ -82,7 +68,7 @@ Examples:
     )
 
     parser.add_argument('--regions', nargs='+', default=None,
-                        help='Specific regions to analyze (default: all from CSV)')
+                        help='Specific regions to analyze (default: all Natural Earth regions)')
     parser.add_argument('--max-power', type=int, default=-100000,
                         help='Maximum gross power in kW (caps demand-based sizing, default: -100000)')
     parser.add_argument('--cost', '-c', choices=['low_cost', 'high_cost'], default='low_cost',
@@ -113,7 +99,7 @@ Examples:
               else str(args.year_start))
     )
 
-    print(f'\n++ OTEX Regional Batch Analysis ++')
+    print('\n++ OTEX Regional Batch Analysis ++')
     print(f'Years: {year_label}')
     print(f'Cycle: {args.cycle}')
     print(f'Fluid: {args.fluid}')
@@ -121,9 +107,8 @@ Examples:
     print(f'Max power: {args.max_power} kW')
     print(f'CoolProp: {not args.no_coolprop}\n')
 
-    # Resolve the list of regions to process. With --regions, the user
-    # supplies an explicit list; otherwise we iterate every Natural Earth
-    # admin-0 entry and let demand-based sizing decide which to skip.
+    # Without --regions, every Natural Earth admin-0 entry is tried and
+    # regions without demand data are skipped.
     if args.regions:
         regions = args.regions
     else:
@@ -132,18 +117,15 @@ Examples:
 
     print(f'Processing {len(regions)} regions...\n')
 
-    # Demand is resolved on-demand (since 0.2.0) via OTEX's multi-source
-    # provider. The first call within a process downloads OWID's bulk
-    # CSV (~9 MB, cached locally) so subsequent lookups are sub-ms.
+    # The first demand lookup downloads OWID's bulk CSV (~9 MB, cached locally).
     from otex.data.demand import fetch_demand_TWh
     from otex.data.regions import resolve_region
 
-    for index, region in enumerate(regions):
+    for region in regions:
         studied_region = region
 
-        # Determine power based on demand (if available)
+        # Explicit regions use --max-power; otherwise size to the demand.
         if args.regions:
-            # Explicit regions: use max-power.
             p_gross = args.max_power
         else:
             try:

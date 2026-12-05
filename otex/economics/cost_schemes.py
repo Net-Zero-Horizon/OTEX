@@ -116,10 +116,6 @@ class CostScheme:
     pipe_density: float = 995.0  # HDPE by default
 
 
-# ---------------------------------------------------------------------------
-# Built-in schemes
-# ---------------------------------------------------------------------------
-
 LOW_COST = CostScheme(
     turbine_coeff=328.0,
     turbine_ref_power=136000.0,

@@ -385,7 +385,8 @@ run_regional_analysis(
 
 For a multi-year run the output `OTEC_sites_*.csv` adds inter-annual
 variability columns (`AEP_min`, `AEP_p50`, `AEP_max`, `AEP_std`) and a
-`LCOE_legacy` column for comparison with the single-year formulation.
+`LCOE_legacy` column with the single-rate CRF LCOE (no degradation or
+OPEX escalation) for comparison.
 A second CSV `OTEC_sites_yearly_*.csv` reports per-(site, year) energy.
 
 To run analyses with independent yearly snapshots (the legacy workflow,

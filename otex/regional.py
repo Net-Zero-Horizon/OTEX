@@ -5,9 +5,6 @@ OTEX Regional Analysis
 Generate spatially and temporally resolved power generation profiles
 for any technically feasible OTEC system size and region.
 
-This module provides the same functionality as scripts/regional_analysis.py
-but is accessible as part of the installed otex package.
-
 Example usage::
 
     from otex.regional import run_regional_analysis
@@ -24,7 +21,6 @@ Example usage::
 
 import os
 import time
-import platform
 
 import numpy as np
 import pandas as pd
@@ -58,12 +54,15 @@ def run_regional_analysis(
 
     Downloads oceanographic data (if not cached), sizes OTEC plants
     at each feasible site, performs off-design analysis, and calculates
-    LCOE for the entire region.
+    LCOE for the entire region. Writes ``OTEC_sites_*.csv`` and
+    ``net_power_profiles_per_day_*.csv`` (plus ``OTEC_sites_yearly_*.csv``
+    for multi-year runs) to a run directory under ``output_dir/<region>/``.
 
     Args:
-        studied_region: Region name (e.g., 'Jamaica', 'Philippines').
-            Must match an entry in the bundled regions database.
-            Use ``otex.data.load_regions()`` to list available regions.
+        studied_region: Country / territory name or ISO code
+            (e.g. 'Jamaica', 'PHL'), resolved with
+            :func:`otex.data.regions.resolve_region`.
+            ``otex.data.list_regions()`` lists the names.
         p_gross: Gross power output in kW (negative, e.g., -100000 for 100 MW).
         cost_level: Cost assumption, either ``'low_cost'`` or ``'high_cost'``.
         year: Single calendar year (deprecated; use year_start/year_end).
@@ -75,8 +74,15 @@ def run_regional_analysis(
         fluid_type: Working fluid. One of ``'ammonia'``, ``'r134a'``,
             ``'r245fa'``, ``'propane'``, ``'isobutane'``.
         use_coolprop: Whether to use CoolProp for fluid properties (default True).
+        installation_type: ``'offshore'`` or ``'onshore'``.
+        lat_max: If given, keep only sites with ``abs(latitude) <= lat_max``.
         output_dir: Directory for results. Defaults to ``./Data_Results/``.
         data_source: Data source, ``'CMEMS'`` or ``'HYCOM'`` (default ``'CMEMS'``).
+        climate_scenario: ``'historical'`` (no change) or a CMIP6 SSP such as
+            ``'ssp245'``; applied with the delta method.
+        climate_year: Target year of the climate delta, e.g. 2050.
+        climate_models: CMIP6 model names for the ensemble (default
+            :data:`otex.data.climate.DEFAULT_MODELS`).
 
     Returns:
         tuple: ``(otec_plants, sites_df)`` where ``otec_plants`` is a dict
@@ -132,36 +138,19 @@ def run_regional_analysis(
 
     print('\n++ Processing seawater temperature data ++\n')
 
-    # Sites are now built on demand for the requested region (since
-    # 0.2.0). The legacy bundled CSV is gone; the depth filter is applied
-    # by build_sites itself, but we re-apply the inputs-derived bounds
-    # here for full back-compat with downstream filtering.
     sites_df = load_sites(
         studied_region,
-        # inputs['min_depth'] / ['max_depth'] are stored as negative
-        # elevations, so we flip the sign for build_sites' positive-
-        # depth API.
+        # inputs holds the depth limits as negative elevations; build_sites
+        # takes positive depths.
         min_depth=abs(inputs['min_depth']),
         max_depth=abs(inputs['max_depth']),
         lat_max=lat_max,
-        # 0.5.0+: pre-filter candidates against the temperature grid
-        # mask at the depth we are about to query. Uses the run-time
-        # length_CW_inlet from inputs (not the hardcoded 1062 default)
-        # so that runs which override the CW inlet depth get their
-        # mask on the same grid the dataset will be queried on
-        # downstream. For optimizer runs that sweep depth_CW, pass
-        # cmems_verify_depth explicitly (typically max_depth) or set
-        # cmems_verify=False.
+        # Mask at the CW depth the dataset will be queried at.
         cmems_verify_depth=float(inputs['length_CW_inlet']),
-        # 0.5.2+: pick the mask that matches the actual data source
-        # (CMEMS or HYCOM). Without this, HYCOM runs would silently
-        # snap sites to the CMEMS grid — the two grids don't align
-        # (CMEMS 1/12°, HYCOM ~0.04°×0.08°), so downstream lookups
-        # would match ~zero cells.
+        # The CMEMS (1/12°) and HYCOM (~0.04° x 0.08°) grids do not align,
+        # so the mask must come from the data source in use.
         data_source=str(inputs.get('data', 'CMEMS')),
-        # Year passed to HYCOM's experiment selector (harmless for
-        # CMEMS). Prefer the run's year_start; fall back to the
-        # single-year date_start or 2023 if neither is set.
+        # Selects the HYCOM experiment; ignored for CMEMS.
         hycom_year=int(inputs.get('year_start')
                        or (inputs['date_start'][:4] if inputs.get('date_start') else 2023)),
     )
@@ -220,12 +209,9 @@ def run_regional_analysis(
             files[:len(files) // 2], sites_df, inputs, studied_region, run_dir + os.sep, 'WW', nan_columns_CW
         )
 
-    # ── CMIP6 climate-scenario delta (0.3.0+) ──────────────────────────
-    # When a non-historical scenario is configured, add the per-site
-    # ensemble-mean thetao anomaly to both the warm and cold time
-    # series and to the design temperatures. The shift is constant in
-    # time per site (delta-method assumes the seasonal pattern is
-    # preserved) but varies across sites with the GCM resolution.
+    # CMIP6 scenario: add the per-site ensemble-mean thetao anomaly to the
+    # WW and CW series and design temperatures (delta method: constant in
+    # time, varying across sites).
     if inputs.get('climate_enabled'):
         from otex.data.climate import ensemble_delta, delta_at_points
         from otex.data.regions import BBox
@@ -233,16 +219,9 @@ def run_regional_analysis(
         cfg = inputs['climate_config']
         site_lons = coordinates_CW[:, 0]
         site_lats = coordinates_CW[:, 1]
-        # CMIP6 delta cache-key alignment: the cache is keyed on
-        # _bbox_hash(bbox). hpc/warm_caches.py pre-warms it (on the
-        # internet-capable login node) using the bbox of the FULL
-        # build_sites catalogue for (region, lat_max) padded by 1°
-        # — NOT the post-data_processing CW site cloud. Compute nodes
-        # have no internet, so the runtime bbox MUST reproduce that
-        # exact catalogue bbox or the lookup misses and falls back to
-        # a (failing) network zarr fetch. Mirror warm_caches'
-        # _site_cloud_bbox precisely: same build_sites call, same
-        # lat_max (its LAT_MAX default is 40.0), same +1° padding.
+        # The CMIP6 cache is keyed on the bbox: that of the region's whole
+        # site catalogue (lat_max 40 by default) padded by 1°, so every run
+        # over a region shares it and it can be filled ahead offline.
         from otex.data import build_sites as _bs_for_bbox
         _bbox_lat_max = lat_max if lat_max is not None else 40.0
         _bdf = _bs_for_bbox(studied_region, lat_max=_bbox_lat_max)
@@ -273,11 +252,10 @@ def run_regional_analysis(
                   f'± {np.nanstd(d):.2f} (across sites)')
             T_profiles += d[None, :]
             T_design += d[None, :]
-        # Note: T_*_profiles / T_*_design were modified in place above.
+        # The += above updates T_WW_* and T_CW_* in place.
 
-    # Stuff per-site siting attributes into inputs aligned with id_sites so
-    # economics/costs.py can apply hazard multipliers. Always populated (zeros
-    # when siting is disabled) to keep the cost path uniform.
+    # Per-site siting attributes aligned with id_sites, for the hazard
+    # multipliers in economics/costs.py. Zeros when siting is disabled.
     ids_flat = np.squeeze(id_sites).astype(np.int64).ravel()
     if siting_active and len(ids_flat):
         attr_lookup = sites_df.set_index('id')
@@ -298,11 +276,9 @@ def run_regional_analysis(
         inputs, coordinates_CW, timestamp, studied_region, run_dir + os.sep, cost_level,
     )
 
-    # ── Multi-year aggregations ────────────────────────────────────────
-    # Always compute per-year mean power and annual energy. For multi-year
-    # runs we additionally recompute LCOE via the NPV formulation so that
-    # degradation, leap years, and OPEX escalation are reflected. Single-
-    # year runs keep the legacy LCOE from off_design_analysis.
+    # Per-year mean power and annual energy. The LCOE of off_design_analysis
+    # is the NPV over the simulated years (degradation, leap years, OPEX
+    # escalation); multi-year runs add the single-rate CRF LCOE for comparison.
     from otex.economics.timeseries import (
         aggregate_p_net_by_year, annual_energy_kwh,
     )
@@ -317,12 +293,8 @@ def run_regional_analysis(
     )  # shape (n_years, n_sites)
 
     if inputs['n_years'] > 1:
-        from otex.economics.costs import lcoe_npv
-        # Preserve the legacy single-year LCOE for transparency/comparison.
-        otec_plants['LCOE_legacy'] = otec_plants['LCOE']
-        otec_plants['LCOE'] = lcoe_npv(
-            otec_plants, inputs, p_net_by_year, sim_years
-        )
+        from otex.economics.costs import lcoe_crf
+        otec_plants['LCOE_legacy'] = lcoe_crf(otec_plants, inputs, otec_plants['p_net'])
         otec_plants['p_net_by_year'] = p_net_by_year
         otec_plants['annual_energy_MWh'] = annual_energy_MWh
         otec_plants['simulated_years'] = sim_years
@@ -332,9 +304,7 @@ def run_regional_analysis(
     sites['longitude'] = coordinates_CW[:, 0]
     sites['latitude'] = coordinates_CW[:, 1]
     sites['p_net_nom'] = -otec_plants['p_net_nom'].T / 1000
-    # AEP: lifetime-average annual energy (MWh). For multi-year runs this
-    # is the mean of per-year energies; for single-year runs it equals the
-    # year's energy. Leap years are accounted for via annual_energy_MWh.
+    # AEP: mean annual energy over the simulated years (MWh), leap years included.
     sites['AEP'] = annual_energy_MWh.mean(axis=0)
     sites['CAPEX'] = otec_plants['CAPEX'].T / 1_000_000
     sites['LCOE'] = otec_plants['LCOE'].T
@@ -359,9 +329,8 @@ def run_regional_analysis(
     )
 
     p_gross_val = inputs['p_gross']
-    # File-name stem encodes (cycle, fluid, install) so that running multiple
-    # configurations against the same region produces side-by-side outputs
-    # instead of overwriting each other.
+    # The stem encodes cycle, fluid and installation so configurations run for
+    # the same region do not overwrite each other.
     stem = f"{studied_region}_{config_tag}_{year_str}{climate_suffix}_{-p_gross_val/1000}_MW_{cost_level}"
     sites.to_csv(
         os.path.join(run_dir, f'OTEC_sites_{stem}.csv'.replace(" ", "_")),
@@ -372,8 +341,7 @@ def run_regional_analysis(
         index=True, sep=';',
     )
 
-    # Multi-year per-year breakdown: one row per (site, year). Only emitted
-    # when the run actually spans more than one year.
+    # One row per (site, year), multi-year runs only.
     if inputs['n_years'] > 1:
         valid_ids = sites.index.to_numpy()
         valid_mask = np.isin(np.squeeze(id_sites).astype(np.int64), valid_ids)
@@ -445,7 +413,7 @@ Examples:
                         help='Disable CoolProp (use polynomial correlations)')
     parser.add_argument('--output-dir', default=None,
                         help='Output directory (default: ./Data_Results/)')
-    # CMIP6 climate-scenario flags (0.3.0+).
+    # CMIP6 climate-scenario flags.
     parser.add_argument('--climate-scenario',
                         choices=['historical', 'ssp126', 'ssp245', 'ssp370', 'ssp585'],
                         default='historical',
@@ -467,7 +435,6 @@ Examples:
         args.region = input('Enter the region to be analysed: ')
 
     if args.year is None and args.year_start is None:
-        # Preserve historical default for unflagged invocations.
         args.year_start = 2020
     year_label = (
         str(args.year) if args.year is not None
@@ -475,7 +442,7 @@ Examples:
               else str(args.year_start))
     )
 
-    print(f'\n++ OTEX Regional Analysis ++')
+    print('\n++ OTEX Regional Analysis ++')
     print(f'Region: {args.region}')
     print(f'Power: {args.power} kW ({-args.power/1000:.1f} MW)')
     print(f'Years: {year_label}')

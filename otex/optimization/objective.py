@@ -1,17 +1,15 @@
 # -*- coding: utf-8 -*-
 """Penalty-method objective J(x) = LCOE(x) + Σ λ_i max(0, g_i(x))².
 
-This is the function the solver receives. It collapses the
-constrained NLP
+Turns the constrained NLP
 
     min   LCOE(x)
     s.t.  g_i(x) ≤ 0   ∀ i
 
-into an unconstrained problem by adding quadratic penalty terms for
-every violated constraint. Penalty weights default to large numbers
-so the optimiser is strongly biased towards feasibility, but the
-user can tune them via :data:`DEFAULT_PENALTY_WEIGHTS` or pass a
-custom dict to :func:`build_objective`.
+into an unconstrained problem with a quadratic penalty for every
+violated constraint. The default weights are large, to keep the solver
+near feasibility; pass a dict to :func:`build_objective` to override
+entries of :data:`DEFAULT_PENALTY_WEIGHTS`.
 """
 
 from __future__ import annotations
@@ -22,7 +20,6 @@ import numpy as np
 
 from .constraints import (
     CONSTRAINT_NAMES,
-    ConstraintResult,
     evaluate_constraints,
 )
 from .design_vector import DesignVector
@@ -34,11 +31,8 @@ from .user_constraints import (
 )
 
 
-# Penalty weights. The units of g_i differ wildly (Kelvins for pinch
-# constraints, dimensionless for parasitic ratio, kW for the
-# p_net_sign one), so each gets its own λ. Values were chosen so a
-# 1-unit violation costs ~10-100 ¢/kWh — large compared to the
-# typical LCOE of 20-30 ¢/kWh.
+# One λ per constraint, since the units of g_i differ. A 1 K pinch
+# violation costs 50 ¢/kWh, about twice a typical LCOE.
 DEFAULT_PENALTY_WEIGHTS: Dict[str, float] = {
     'g_dT_total':   50.0,    # K
     'g_pinch_evap': 50.0,    # K
@@ -46,7 +40,7 @@ DEFAULT_PENALTY_WEIGHTS: Dict[str, float] = {
     'g_pipe_d_WW':   5.0,    # m
     'g_pipe_d_CW':   5.0,    # m
     'g_parasitic': 200.0,    # dimensionless (penalises overshooting 40 %)
-    'g_depth_site':  0.01,   # m  (lower weight — depth_CW is large)
+    'g_depth_site':  0.01,   # m  (depth_CW is large)
     'g_p_net_sign':  0.001,  # kW (the magnitude is huge; tiny weight)
 }
 
@@ -63,14 +57,11 @@ def build_objective(
     evaluator: Callable[[DesignVector, SiteContext], DesignResult] = evaluate,
     user_constraints: Optional[UserConstraints] = None,
 ) -> Callable[[np.ndarray], float]:
-    """Return ``J(x) -> float`` ready to hand to ``scipy.optimize``.
+    """Return ``J(x) -> float`` for ``scipy.optimize``, ``x`` in physical units.
 
-    Includes both the built-in physical constraints and any
-    user-supplied exogenous limits (:class:`UserConstraints`).
-    Without user constraints the LCOE surface is monotone in
-    ``p_gross`` over OTEX's modelled range, so the optimum
-    degenerates to the upper box bound — pass an :class:`UserConstraints`
-    with at least one limit to obtain a genuine interior optimum.
+    Penalises the physical constraints and any active
+    :class:`UserConstraints`. Without a user cap the optimum is the
+    largest plant the bounds allow.
     """
     weights = dict(DEFAULT_PENALTY_WEIGHTS)
     if penalty_weights:
@@ -82,9 +73,8 @@ def build_objective(
         x = DesignVector.from_array(x_arr)
         result = evaluator(x, site)
 
-        # Non-finite LCOE → strong but bounded penalty; the optimiser
-        # can still see a gradient via the constraint penalties below
-        # because those use the (possibly NaN-tainted) intermediates.
+        # A flat 1e6 for a non-finite or non-positive LCOE; the
+        # constraint penalties below still vary with x.
         base = result.lcoe if np.isfinite(result.lcoe) and result.lcoe > 0 else 1e6
 
         cons = evaluate_constraints(x, result, site)
@@ -96,9 +86,8 @@ def build_objective(
                 continue
             penalty += _penalty(g, weights.get(name, 1.0))
 
-        # User-supplied exogenous constraints (path B). Normalised
-        # violations → single uniform weight works for all of them.
-        for u_name, u_val in evaluate_user_constraints(result, site, user).items():
+        # User caps are normalised, so they share one weight.
+        for u_val in evaluate_user_constraints(result, site, user).values():
             if not np.isfinite(u_val):
                 penalty += USER_CONSTRAINT_DEFAULT_WEIGHT * 1e6
                 continue

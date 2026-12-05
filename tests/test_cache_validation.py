@@ -79,8 +79,7 @@ class TestValidateCachedFile:
         ({}, 'CMEMS', 'HYCOM'),
     ])
     def test_other_source_is_rejected(self, tmp_path, attrs, source, held):
-        """Regression: a HYCOM run reused CMEMS files of the same name and
-        reported success with 3 sites instead of 1739."""
+        """A cached file from the other data source is rejected, even under the same name."""
         path = jamaica_file(tmp_path / 'f.nc', attrs)
         with pytest.raises(CachedFileMismatch,
                            match=f'holds {held} data but this run uses {source}'):
@@ -92,8 +91,7 @@ class TestValidateCachedFile:
         validate_cached_file(path, 'HYCOM', **JAMAICA)
 
     def test_other_window_is_rejected(self, tmp_path):
-        """Regression: files downloaded for an older, more southern Jamaica
-        window were reused and every site north of 19.33 N was dropped."""
+        """A file for a more southern window is rejected, naming both latitude ranges."""
         path = write_nc(tmp_path / 'f.nc', np.linspace(14.083, 19.333, 64),
                         np.linspace(-80.75, -74.083, 81), CMEMS_ATTRS)
         with pytest.raises(CachedFileMismatch) as err:
@@ -118,15 +116,14 @@ class TestValidateCachedFile:
         validate_cached_file(path, 'CMEMS', **JAMAICA)
 
     def test_window_beyond_model_latitudes_is_clipped(self, tmp_path):
-        """A window reaching 90 S is satisfied by a file that starts at the
-        models' southern limit (80 S)."""
+        """A window reaching 90 S accepts a file that starts at the models' 80 S limit."""
         path = write_nc(tmp_path / 'f.nc', grid(-80, -61.23, 1 / 12),
                         grid(-2, 180, 1 / 12)[:-1], CMEMS_ATTRS)
         validate_cached_file(path, 'CMEMS', north=-61.23, south=-90.0,
                              west=-2.0, east=180.0)
 
     def test_part_touching_the_antimeridian(self, tmp_path):
-        """HYCOM longitudes 180..183.75 E are stored as 180, -179.92, ..."""
+        """Coverage holds for HYCOM longitudes 180..183.75 E stored as 180, -179.92, ..."""
         lon_360 = grid(180.0, 183.75, 0.08)
         lon = np.where(lon_360 > 180, lon_360 - 360, lon_360)
         lat = grid(-22.67, -14.13, 0.04)

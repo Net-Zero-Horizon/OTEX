@@ -1,13 +1,10 @@
 # -*- coding: utf-8 -*-
-"""``otex-regional-optimal`` CLI.
+"""``otex-regional-optimal`` CLI: the lowest-LCOE plant design at each site.
 
-A second mode of operation parallel to ``otex-regional``: instead of
-asking *"what's the LCOE if I install p_gross MW at each site?"*, this
-command answers *"what plant design minimises LCOE at each site?"*
-
-The categorical configuration (cycle, fluid, installation type) is
-specified exogenously — to compare alternatives, run the command
-several times with each combination and merge the resulting CSVs.
+``otex-regional`` evaluates a given ``p_gross``; this command chooses
+``p_gross``, ``dT_WW``, ``dT_CW`` and ``depth_CW``. Cycle and fluid are
+fixed per run: to compare them, run once per combination and merge the
+CSVs.
 """
 
 from __future__ import annotations
@@ -76,11 +73,8 @@ Examples:
                         help='Lower bound on cold-water intake depth (m).')
     parser.add_argument('--depth-max-m', type=float, default=3000.0,
                         help='Upper bound on cold-water intake depth (m).')
-    # Exogenous user constraints (path B). Set at least one of these
-    # to produce a genuine interior optimum; without them OTEX's
-    # internal physics has no hard upper limit on p_gross within the
-    # plausible plant-size range, and the solver walks to the upper
-    # box bound.
+    # Without at least one of these the solver goes to the largest plant
+    # the bounds allow.
     user_grp = parser.add_argument_group(
         'user constraints',
         'Optional exogenous caps imposed by the decision-maker. '
@@ -175,7 +169,6 @@ Examples:
     df.to_csv(out_path, sep=';', index=False, float_format='%.4f')
     print(f'\nWrote {len(df)} optimised sites → {out_path}')
 
-    # Headline summary
     feas = df[df['feasible']]
     if len(feas) > 0:
         best_idx = feas['lcoe_min'].idxmin()

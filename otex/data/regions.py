@@ -1,16 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Region resolver backed by Natural Earth admin-0 boundaries.
+"""Region resolver backed by Natural Earth admin-0 boundaries (1:50m).
 
-Replaces the hand-curated ``download_ranges_per_region.csv`` shipped
-with earlier OTEX versions. Users now refer to a country or dependency
-by its NE ``NAME``, ``NAME_LONG``, ``ADMIN`` field, or by ISO 3166-1
-alpha-2 / alpha-3 code; OTEX returns a :class:`Region` dataclass with
-the geometry, ISO codes, and a list of :class:`BBox` ranges suitable
-for downloading rectangular slices of CMEMS / HYCOM data.
+A country or dependency is named by its NE ``NAME``, ``NAME_LONG`` or
+``ADMIN`` field, or by ISO 3166-1 alpha-2 / alpha-3 code, and resolves to
+a :class:`Region` with the geometry, ISO codes and the :class:`BBox`
+ranges used to download CMEMS / HYCOM data.
 
-Multi-part regions that cross the antimeridian (e.g. Fiji) are split
-into multiple :class:`BBox` objects so each download stays in a
-contiguous longitude range.
+Regions that cross the antimeridian (e.g. Fiji) get one :class:`BBox`
+per side, so each download covers a contiguous longitude range. The
+shapefile is downloaded once to ``$OTEX_CACHE_DIR/regions`` (default
+``~/.otex/cache/regions``).
 """
 
 from __future__ import annotations
@@ -113,17 +112,15 @@ def _load_countries(refresh: bool = False):
 def _split_at_antimeridian(geometry) -> List[BBox]:
     """Return one or more BBox ranges covering the geometry.
 
-    If the geometry crosses the antimeridian (longitude range wider
-    than 180°), split it into a western part (west .. +180) and an
-    eastern part (-180 .. east).
+    A geometry whose bounds span more than 180° of longitude is taken to
+    cross the antimeridian and split at 0°: one bbox for its parts with
+    positive longitudes, one for the negative.
     """
     minx, miny, maxx, maxy = geometry.bounds
     if (maxx - minx) <= 180.0:
         return [BBox(north=maxy, south=miny, east=maxx, west=minx)]
 
-    # Geometry wraps the antimeridian. Identify the gap by inspecting
-    # individual longitudes; the simplest heuristic is to split the
-    # bbox at lon=0 and report the two halves.
+    # Group the parts by the sign of their longitudes.
     geoms = list(getattr(geometry, "geoms", [geometry]))
     east_lons, west_lons = [], []
     east_lats, west_lats = [], []
@@ -136,7 +133,7 @@ def _split_at_antimeridian(geometry) -> List[BBox]:
             west_lons.extend([gminx, gmaxx])
             west_lats.extend([gminy, gmaxy])
         else:
-            # Mixed-sign part: split into two halves.
+            # A part spanning 0° contributes to both sides.
             east_lons.extend([0.0, gmaxx])
             east_lats.extend([gminy, gmaxy])
             west_lons.extend([gminx, 0.0])
@@ -162,9 +159,8 @@ def _match_row(gdf, query: str):
     if not q:
         return None
 
-    # Exact match on ISO alpha-2 / alpha-3 first (3 letters → ISO_A3,
-    # 2 letters → ISO_A2). NE also has "ADM0_A3" which is more
-    # populated (no -99 placeholders) for dependencies.
+    # ISO codes first. ADM0_A3 has no -99 placeholders for dependencies,
+    # unlike ISO_A3.
     if len(q) == 2:
         for col in ("ISO_A2", "ISO_A2_EH"):
             if col in gdf.columns:
@@ -178,8 +174,7 @@ def _match_row(gdf, query: str):
                 if not hit.empty:
                     return hit.iloc[0]
 
-    # Name fields: try exact case-insensitive match first across the
-    # canonical name fields, then fall back to substring containment.
+    # Exact case-insensitive name match, then substring match.
     name_cols = [c for c in ("NAME", "NAME_LONG", "ADMIN", "SOVEREIGNT",
                               "NAME_EN", "FORMAL_EN") if c in gdf.columns]
     for col in name_cols:
@@ -201,7 +196,7 @@ def resolve_region(name: str, *, refresh: bool = False) -> Region:
     1. ISO 3166-1 alpha-2 (2 chars).
     2. ISO 3166-1 alpha-3 (3 chars), including NE's ``ADM0_A3`` field.
     3. Exact case-insensitive match against ``NAME``, ``NAME_LONG``,
-       ``ADMIN``, ``SOVEREIGNT``.
+       ``ADMIN``, ``SOVEREIGNT``, ``NAME_EN``, ``FORMAL_EN``.
     4. Substring containment against the same fields.
 
     Raises ``ValueError`` if no match is found.

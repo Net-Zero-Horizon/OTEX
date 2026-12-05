@@ -10,175 +10,57 @@ from otex.core.fluids import get_working_fluid
 
 
 class TestGetThermodynamicCycle:
-    """Tests for get_thermodynamic_cycle factory function."""
 
-    def test_rankine_closed_default(self):
-        """Should return Rankine closed cycle by default."""
+    @pytest.mark.parametrize('name, cls', [
+        ('rankine_closed', 'RankineClosedCycle'), ('rankine_hybrid', 'RankineHybridCycle'),
+        ('rankine_open', 'RankineOpenCycle'), ('kalina', 'KalinaCycle'), ('uehara', 'UeharaCycle'),
+        ('Kalina', 'KalinaCycle'),
+    ])
+    def test_cycle_by_name(self, name, cls):
+        from otex.core import cycles
         wf = get_working_fluid('ammonia', use_coolprop=False)
-        cycle = get_thermodynamic_cycle('rankine_closed', working_fluid=wf)
+        cycle = get_thermodynamic_cycle(name, working_fluid=wf, ammonia_concentration=0.7)
+        assert type(cycle) is getattr(cycles, cls)
 
-        assert cycle is not None
-        assert hasattr(cycle, 'calculate_cycle_states')
+    def test_mixture_concentration(self):
+        assert get_thermodynamic_cycle('uehara', ammonia_concentration=0.7).x_basic == 0.7
 
-    def test_rankine_open(self):
-        """Should support Rankine open cycle."""
-        cycle = get_thermodynamic_cycle('rankine_open')
-
-        assert cycle is not None
-
-    def test_kalina_cycle(self):
-        """Should support Kalina cycle."""
-        cycle = get_thermodynamic_cycle('kalina', ammonia_concentration=0.7)
-
-        assert cycle is not None
-
-    def test_uehara_cycle(self):
-        """Should support Uehara cycle."""
-        cycle = get_thermodynamic_cycle('uehara', ammonia_concentration=0.7)
-
-        assert cycle is not None
+    @pytest.mark.parametrize('name', ['rankine_closed', 'rankine_hybrid'])
+    def test_pure_fluid_cycle_needs_a_fluid(self, name):
+        with pytest.raises(ValueError):
+            get_thermodynamic_cycle(name)
 
     def test_invalid_cycle_type(self):
-        """Should raise error for invalid cycle type."""
-        with pytest.raises((ValueError, KeyError)):
+        with pytest.raises(ValueError):
             get_thermodynamic_cycle('invalid_cycle')
 
 
-class TestRankineClosedCycle:
-    """Tests for Rankine closed cycle calculations."""
+@pytest.mark.parametrize('fluid, coolprop_name', [
+    ('ammonia', 'Ammonia'), ('r134a', 'R134a'), ('r245fa', 'R245fa'),
+    ('propane', 'Propane'), ('isobutane', 'IsoButane'),
+])
+def test_rankine_closed_against_coolprop(fluid, coolprop_name):
+    """Pump and turbine work of each fluid match a direct CoolProp calculation."""
+    from CoolProp.CoolProp import PropsSI
 
-    @pytest.fixture
-    def cycle(self):
-        """Create Rankine closed cycle with ammonia."""
-        wf = get_working_fluid('ammonia', use_coolprop=False)
-        return get_thermodynamic_cycle('rankine_closed', working_fluid=wf)
+    from otex.config import parameters_and_constants
 
-    def test_has_calculate_method(self, cycle):
-        """Cycle should have calculate_cycle_states method."""
-        assert hasattr(cycle, 'calculate_cycle_states')
-        assert callable(cycle.calculate_cycle_states)
+    inputs = parameters_and_constants(fluid_type=fluid)
+    p_evap, p_cond = inputs['working_fluid'].saturation_pressure(np.array([24.0, 10.0])) * 1e5
+    s_1, h_1 = PropsSI('S', 'P', p_cond, 'Q', 0, coolprop_name), PropsSI('H', 'P', p_cond, 'Q', 0, coolprop_name)
+    s_3, h_3 = PropsSI('S', 'P', p_evap, 'Q', 1, coolprop_name), PropsSI('H', 'P', p_evap, 'Q', 1, coolprop_name)
+    pump = (PropsSI('H', 'P', p_evap, 'S', s_1, coolprop_name) - h_1) / 1000 / inputs['eff_isen_pump']
+    turbine = (h_3 - PropsSI('H', 'P', p_cond, 'S', s_3, coolprop_name)) / 1000 * inputs['eff_isen_turb']
 
-    def test_has_heat_transfer_method(self, cycle):
-        """Cycle should have calculate_heat_transfer method."""
-        assert hasattr(cycle, 'calculate_heat_transfer')
-        assert callable(cycle.calculate_heat_transfer)
-
-    def test_has_mass_flow_method(self, cycle):
-        """Cycle should have calculate_mass_flow method."""
-        assert hasattr(cycle, 'calculate_mass_flow')
-        assert callable(cycle.calculate_mass_flow)
-
-    def test_has_pump_power_method(self, cycle):
-        """Cycle should have calculate_pump_power method."""
-        assert hasattr(cycle, 'calculate_pump_power')
-        assert callable(cycle.calculate_pump_power)
-
-    def test_fluid_property(self, cycle):
-        """Cycle should have reference to working fluid."""
-        assert hasattr(cycle, 'fluid')
-        assert cycle.fluid is not None
+    states = inputs['thermodynamic_cycle'].calculate_cycle_states(24.0, 10.0, p_evap / 1e5, p_cond / 1e5, inputs)
+    assert np.ravel(states['h_2'] - states['h_1'])[0] == pytest.approx(pump, rel=1e-3)
+    assert np.ravel(states['h_3'] - states['h_4'])[0] == pytest.approx(turbine, rel=5e-4)
 
 
-class TestRankineOpenCycle:
-    """Tests for Rankine open (flash) cycle."""
-
-    @pytest.fixture
-    def cycle(self):
-        """Create Rankine open cycle."""
-        return get_thermodynamic_cycle('rankine_open')
-
-    def test_cycle_exists(self, cycle):
-        """Cycle should be created successfully."""
-        assert cycle is not None
-
-    def test_has_calculate_method(self, cycle):
-        """Should have calculate_cycle_states method."""
-        assert hasattr(cycle, 'calculate_cycle_states')
-
-
-class TestKalinaCycle:
-    """Tests for Kalina cycle."""
-
-    @pytest.fixture
-    def cycle(self):
-        """Create Kalina cycle."""
-        return get_thermodynamic_cycle('kalina', ammonia_concentration=0.7)
-
-    def test_cycle_exists(self, cycle):
-        """Cycle should be created successfully."""
-        assert cycle is not None
-
-    def test_has_calculate_method(self, cycle):
-        """Should have calculate_cycle_states method."""
-        assert hasattr(cycle, 'calculate_cycle_states')
-
-    def test_has_mixture(self, cycle):
-        """Kalina cycle should have mixture component."""
-        # Kalina uses NH3-H2O mixture internally
-        assert hasattr(cycle, 'mixture') or hasattr(cycle, 'x_basic')
-
-    def test_ammonia_concentration_stored(self, cycle):
-        """Ammonia concentration should be accessible via x_basic."""
-        if hasattr(cycle, 'x_basic'):
-            assert 0 < cycle.x_basic < 1
-
-
-class TestUeharaCycle:
-    """Tests for Uehara cycle."""
-
-    @pytest.fixture
-    def cycle(self):
-        """Create Uehara cycle."""
-        return get_thermodynamic_cycle('uehara', ammonia_concentration=0.7)
-
-    def test_cycle_exists(self, cycle):
-        """Cycle should be created successfully."""
-        assert cycle is not None
-
-    def test_has_calculate_method(self, cycle):
-        """Should have calculate_cycle_states method."""
-        assert hasattr(cycle, 'calculate_cycle_states')
-
-
-class TestCycleNames:
-    """Tests for cycle identification."""
-
-    def test_rankine_closed_name(self):
-        """Rankine closed cycle should have identifiable name."""
-        wf = get_working_fluid('ammonia', use_coolprop=False)
-        cycle = get_thermodynamic_cycle('rankine_closed', working_fluid=wf)
-
-        assert hasattr(cycle, 'name')
-        assert 'rankine' in cycle.name.lower() or 'closed' in cycle.name.lower()
-
-    def test_rankine_open_name(self):
-        """Rankine open cycle should have identifiable name."""
-        cycle = get_thermodynamic_cycle('rankine_open')
-
-        assert hasattr(cycle, 'name')
-
-    def test_kalina_name(self):
-        """Kalina cycle should have identifiable name."""
-        cycle = get_thermodynamic_cycle('kalina', ammonia_concentration=0.7)
-
-        assert hasattr(cycle, 'name')
-        assert 'kalina' in cycle.name.lower()
-
-
-# ---------------------------------------------------------------------------
-# Kalina / Uehara: Carnot bound, balances, feasibility and validation
-# ---------------------------------------------------------------------------
-
-# Both cycles have exceeded the Carnot limit twice: first because the turbine
-# outlet enthalpy folded the latent heat of condensation into the turbine
-# work, later because the vapour properties of the mixture did not depend on
-# pressure. The tests below hold the cycles to the limit of their own loop
-# temperatures, which is stricter than the seawater temperatures. States
-# follow Uehara, Ikegami & Nishida (1998): 2 condenser outlet, 5 separator,
-# 6 rich vapour, 7 lean liquid, 10 turbine outlet; Uehara adds 11 (outlet
-# of the high-pressure stage), 13 and 15 (feed heater).
-
-import pytest
+# Kalina and Uehara: Carnot bound, balances, feasibility and validation.
+# States follow Uehara, Ikegami & Nishida (1998): 2 condenser outlet,
+# 5 separator, 6 rich vapour, 7 lean liquid, 10 turbine outlet; Uehara adds
+# 11 (outlet of the high-pressure stage), 13 and 15 (feed heater).
 
 MIXTURE_CYCLES = ['kalina', 'uehara']
 T_EVAP, T_COND = 24.0, 9.0
@@ -215,8 +97,7 @@ class TestCarnotBound:
         (0.70, 0.10), (0.85, 0.20), (0.90, 0.30), (0.95, 0.30), (0.95, 0.70), (0.99, 0.50)])
     @pytest.mark.parametrize('machines', [0.82, 1.0])
     def test_efficiency_below_carnot(self, name, x_basic, split, machines):
-        """Even with ideal machines: the mixture model gave them 1.5 times
-        the Carnot efficiency while its vapour ignored the pressure."""
+        """The efficiency stays below Carnot even with ideal machines."""
         _, _, states, _ = _mixture_run(name, x_basic, split, eff_isen_turb=machines,
                                        eff_isen_pump=machines)
         assert 0 < _efficiency(states) < self.CARNOT
@@ -224,7 +105,7 @@ class TestCarnotBound:
     @pytest.mark.parametrize('name', MIXTURE_CYCLES)
     @pytest.mark.parametrize('x_basic,split', [(0.85, 0.20), (0.95, 0.30)])
     def test_efficiency_at_otec_conditions(self, name, x_basic, split):
-        """3-4 % with real machines: 60-75 % of the 5.05 % Carnot limit."""
+        """3-4 % with real machines, 60-80 % of the 5.05 % Carnot limit."""
         _, _, states, _ = _mixture_run(name, x_basic, split)
         assert 0.030 <= _efficiency(states) <= 0.040
 
@@ -238,9 +119,10 @@ class TestCarnotBound:
         assert _efficiency(lean) < 0.25 * _efficiency(rich)
 
     def test_turbine_drop_matches_the_pressure_ratio(self):
-        """48 kJ/kg between 9.07 and 5.66 bar with an 82 % turbine. Ammonia
-        alone gives 49 between its own saturation pressures at 24 and
-        9 degC (9.73 and 5.94 bar); earlier models gave 525 and then 81."""
+        """48 kJ/kg between 9.07 and 5.66 bar with an 82 % turbine.
+
+        Pure ammonia gives 49 between its saturation pressures at 24 and 9 degC.
+        """
         _, _, states, _ = _mixture_run('kalina', 0.95, 0.30)
         assert states['p_evap'] == pytest.approx(9.068, abs=0.005)
         assert states['p_cond'] == pytest.approx(5.661, abs=0.005)
@@ -248,10 +130,8 @@ class TestCarnotBound:
 
 
 class TestUeharaTopology:
-    """Uehara is not a Kalina cycle with a two-stage turbine: part of the
-    vapour leaves between the stages, heats the condensate in a feed heater
-    and joins it, so the condenser carries less flow at a leaner
-    composition than the evaporator."""
+    """Uehara bleeds vapour between the turbine stages into a feed heater, so
+    the condenser carries less and leaner flow than the evaporator."""
 
     @staticmethod
     def _run(**overrides):
@@ -283,9 +163,7 @@ class TestUeharaTopology:
         assert states['T_15'] == pytest.approx(T_sat, abs=1e-6)
         assert states['h_15'] == pytest.approx(mix.enthalpy_liquid(T_sat, states['p_ext'], 0.95),
                                                abs=1e-4)
-        # Regression: h_15 equals the saturated enthalpy up to round-off,
-        # and where round-off put it just below, the outlet temperature
-        # came from one linear step from the condensate, 0.01 K off.
+        # h_15 can round to just below saturation; its temperature is still T_sat.
         T_liquid = cycle._liquid_temperature(states['h_15'], states['T_13'], states['p_ext'], 0.95)
         assert T_liquid == pytest.approx(T_sat, abs=1e-8)
 
@@ -299,9 +177,7 @@ class TestUeharaTopology:
         assert uehara['p_cond'] < kalina['p_cond']
 
     def test_given_extraction_ratio(self):
-        """``uehara_extraction_ratio`` sets the extraction instead of the
-        saturated-heater rule; without extraction the turbine work is that
-        of the same expansion in one line."""
+        """``uehara_extraction_ratio`` overrides the saturated-heater rule; 0 is near Kalina."""
         _, _, states, _ = self._run(uehara_extraction_ratio=0.01)
         assert states['extraction_ratio'] == pytest.approx(0.01)
         assert np.isfinite(states['w_turbine'])
@@ -427,7 +303,7 @@ class TestMixtureCycleBalances:
         turbine = flows['m_basic'] * states['w_turbine']
 
         assert turbine == pytest.approx(100000)
-        assert Q_evap - Q_cond == pytest.approx(turbine - pump, rel=1e-10)
+        assert Q_evap + Q_cond == pytest.approx(turbine - pump, rel=1e-10)
 
     @pytest.mark.parametrize('name', MIXTURE_CYCLES)
     def test_pressures_and_temperatures_are_inverse(self, name):
@@ -452,10 +328,7 @@ class TestMixtureCycleBalances:
 
     @pytest.mark.parametrize('name', MIXTURE_CYCLES)
     def test_glide_grows_with_the_split_ratio(self, name):
-        """Boiling 30 % of a 95 % solution leaves the vapour close to the
-        liquid's composition: under 1 K of glide, a Rankine cycle with a
-        leaner turbine flow. Boiling 70 % spreads it over about 4 K, what
-        the seawater gives up in a 4-5 K exchanger."""
+        """Boiling 30 % of a 95 % solution glides under 1 K; boiling 70 % glides 3-5 K."""
         for split, low, high in ((0.30, 0.3, 1.0), (0.70, 3.0, 5.0)):
             _, _, states, _ = _mixture_run(name, 0.95, split)
             assert low < states['T_evap'] - states['T_bubble_evap'] < high, split
@@ -473,8 +346,7 @@ class TestMixtureCycleFeasibility:
 
     @pytest.mark.parametrize('name', MIXTURE_CYCLES)
     def test_condenser_pressure_below_the_bubble_pressure(self, name):
-        """Regression: half the bubble pressure used to return a cycle whose
-        absorber outlet was "liquid" 15 K below the cold seawater."""
+        """A condenser pressure below the bubble pressure gives NaN."""
         _, bubble = self._states(name, np.nan, np.nan)
         for factor, runs in ((1.0 + 1e-6, True), (1.05, True), (0.99, False), (0.5, False)):
             _, states = self._states(name, np.nan, factor * bubble['p_cond'])
@@ -524,9 +396,7 @@ class TestMixtureCycleFeasibility:
 
     @pytest.mark.parametrize('name', MIXTURE_CYCLES)
     def test_repeated_calls_follow_the_inputs(self, name):
-        """A cycle object keeps the states it has solved; the turbine
-        efficiency, the split ratio and the composition are part of what
-        it keeps them by."""
+        """Cached states are keyed on turbine efficiency, split ratio and composition."""
         cycle, inputs, first, _ = _mixture_run(name, 0.95, 0.30)
         args = (T_EVAP, T_COND, np.nan, np.nan)
 
@@ -547,12 +417,12 @@ class TestMixtureCycleFeasibility:
 
 
 class TestMixtureSaturation:
-    """Antoine equations for pure-component sat pressures must be physical."""
+    """Antoine saturation pressures of the pure components."""
 
     def test_nh3_saturation_pressure_at_otec_temps(self):
         from otex.core.mixtures import AmmoniaWaterMixture
         m = AmmoniaWaterMixture()
-        # Real NH3 saturation: 0°C -> 4.30 bar, 20°C -> 8.57 bar, 30°C -> 11.67 bar
+        # NH3 saturates at 4.30 bar at 0 degC, 8.57 at 20 degC and 11.67 at 30 degC.
         p_0  = m._P_sat_NH3(273.15)
         p_20 = m._P_sat_NH3(293.15)
         p_30 = m._P_sat_NH3(303.15)
@@ -563,7 +433,6 @@ class TestMixtureSaturation:
     def test_nh3_saturation_temperature_inverse_round_trip(self):
         from otex.core.mixtures import AmmoniaWaterMixture
         m = AmmoniaWaterMixture()
-        # Round trip: P -> T_sat -> P should be self-consistent
         for P in [4.3, 8.0, 10.0, 12.0]:
             T_K = m._T_sat_NH3_inverse(P)
             P_check = m._P_sat_NH3(T_K)
@@ -580,25 +449,21 @@ class TestMixtureSaturation:
 
 
 class TestRankineOpenHeatTransfer:
-    """The flash (open) cycle's Q_evap was previously inherited from the base
-    class formula `m * (h_3 - h_2)`, which inflated the heat duty by ~190x
-    because it treated the entire warm-seawater flow as if it were vapor."""
+    """Open-cycle Q_evap counts only the flashed steam, not the whole warm-water flow."""
 
     def test_open_cycle_q_evap_is_not_575_gw(self):
         from otex.core.cycles import RankineOpenCycle
         c = RankineOpenCycle()
         inputs = {
             "eff_isen_turb": 0.82, "eff_isen_pump": 0.80,
-            "rho_NH3": 640, "eff_pump_NH3_mech": 0.95, "p_gross": -100000,
+            "eff_pump_NH3_mech": 0.95, "p_gross": -100000,
         }
-        # Pure-NH3 pressures used as a placeholder; the open cycle does not
-        # reference them for the water/steam states.
+        # Placeholder ammonia pressures; the open cycle ignores them.
         s = c.calculate_cycle_states(24.0, 9.0, 9.7, 6.1, inputs)
         m = c.calculate_mass_flow(-100000, s)
         Q_evap, Q_cond = c.calculate_heat_transfer(m, s)
         Q_evap_val = float(np.atleast_1d(Q_evap)[0])
-        # For 100 MW gross at ~3% thermal efficiency we expect Q_evap on the
-        # order of single-digit GW. Anything > 50 GW is the broken case.
+        # 100 MW gross at about 3 % efficiency needs a few GW of heat.
         assert 1e6 < Q_evap_val < 5e6, (
             f"Q_evap={Q_evap_val/1e3:.0f} MW out of physical range "
             "for 100 MW open OTEC (expected 2-4 GW)"
@@ -609,47 +474,51 @@ class TestRankineOpenHeatTransfer:
         c = RankineOpenCycle()
         inputs = {
             "eff_isen_turb": 0.82, "eff_isen_pump": 0.80,
-            "rho_NH3": 640, "eff_pump_NH3_mech": 0.95, "p_gross": -100000,
+            "eff_pump_NH3_mech": 0.95, "p_gross": -100000,
         }
         s = c.calculate_cycle_states(24.0, 9.0, 9.7, 6.1, inputs)
         m = c.calculate_mass_flow(-100000, s)
         Q_evap, _ = c.calculate_heat_transfer(m, s)
-        m_steam = float(np.atleast_1d(s["m_steam"])[0])
-        h_3 = float(np.atleast_1d(s["h_3"])[0])
-        h_4 = float(np.atleast_1d(s["h_4"])[0])
-        W_turb = m_steam * (h_3 - h_4)
-        eta_thermal = W_turb / float(np.atleast_1d(Q_evap)[0])
-        # Open OTEC at ΔT~18K typically reports 2-4% thermal efficiency
+        eta_thermal = 100000 / float(np.atleast_1d(Q_evap)[0])
+        # Open OTEC is reported at 2-4 % thermal efficiency.
         assert 0.02 < eta_thermal < 0.06, (
             f"Open cycle thermal eta={eta_thermal:.4f} outside literature band"
         )
 
+    def test_open_cycle_methods_match_the_plant(self):
+        """Steam flow, duties and vacuum power are those the plant sizes."""
+        from otex.config import parameters_and_constants
+        from otex.plant.sizing import otec_sizing
+        inputs = parameters_and_constants(p_gross=-50000, cycle_type='rankine_open')
+        inputs['dist_shore'] = np.array([20.0])
+        plant = otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0, inputs, 'low_cost')
+        cycle = inputs['thermodynamic_cycle']
+        states = cycle.calculate_cycle_states(plant['T_evap_nom'], plant['T_cond_nom'],
+                                              plant['p_evap_nom'], plant['p_cond_nom'], inputs)
+        m = cycle.calculate_mass_flow(inputs['p_gross'], states)
+        Q_evap, Q_cond = cycle.calculate_heat_transfer(m, states)
+        assert m == pytest.approx(plant['m_NH3_nom'])
+        assert Q_evap == pytest.approx(plant['Q_evap_nom'])
+        assert Q_cond == pytest.approx(plant['Q_cond_nom'])
+        assert cycle.calculate_pump_power(m, states, inputs) == pytest.approx(cycle.vacuum_pump_factor * 50000)
 
-class TestCyclePumpPowerConvention:
-    """All cycle-level calculate_pump_power methods must return only the
-    working-fluid pump (plus cycle-specific auxiliaries like vacuum), not
-    seawater pumping. Seawater pumping is computed by plant/sizing.py from
-    pipe friction, so duplicating it here would double-count."""
 
-    def test_hybrid_only_includes_nh3_and_vacuum(self):
-        from otex.core.cycles import RankineHybridCycle
-        from otex.core.fluids import get_working_fluid
-        nh3 = get_working_fluid("ammonia", use_coolprop=False)
-        c = RankineHybridCycle(working_fluid=nh3)
-        inputs = {
-            "eff_isen_turb": 0.82, "eff_isen_pump": 0.80,
-            "rho_NH3": 640, "eff_pump_NH3_mech": 0.95, "p_gross": -100000,
-            "T_pinch_WW": 1.0,
-        }
-        p_evap = float(np.asarray(nh3.saturation_pressure(24.0)).reshape(-1)[0])
-        p_cond = float(np.asarray(nh3.saturation_pressure(9.0)).reshape(-1)[0])
-        s = c.calculate_cycle_states(24.0, 9.0, p_evap, p_cond, inputs)
-        m = c.calculate_mass_flow(-100000, s)
-        W_pump = float(np.atleast_1d(c.calculate_pump_power(m, s, inputs))[0])
-        # Hybrid pump = NH3 (~1-2 MW) + vacuum (~0.3 MW for 12% flash share).
-        # If WW+CW were included it would jump above 30 MW.
-        assert W_pump < 10_000, (
-            f"Hybrid calculate_pump_power={W_pump:.0f} kW is too high - "
-            "likely double-counts seawater pumping that plant/sizing.py "
-            "already accounts for from pipe friction analysis."
-        )
+class TestHybridCycle:
+    """The hybrid's flow, duties and auxiliaries are those the plant sizes."""
+
+    def test_hybrid_methods_match_the_plant(self):
+        from otex.config import parameters_and_constants
+        from otex.plant.sizing import otec_sizing
+        inputs = parameters_and_constants(p_gross=-50000, cycle_type='rankine_hybrid')
+        inputs['dist_shore'] = np.array([20.0])
+        plant = otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0, inputs, 'low_cost')
+        cycle = inputs['thermodynamic_cycle']
+        states = cycle.calculate_cycle_states(plant['T_evap_nom'], plant['T_cond_nom'],
+                                              plant['p_evap_nom'], plant['p_cond_nom'], inputs)
+        m = cycle.calculate_mass_flow(inputs['p_gross'], states)
+        Q_evap, Q_cond = cycle.calculate_heat_transfer(m, states)
+        assert m == pytest.approx(plant['m_NH3_nom'])
+        assert Q_evap == pytest.approx(plant['Q_evap_nom'])
+        assert Q_cond == pytest.approx(plant['Q_cond_nom'])
+        p_vacuum = cycle.vacuum_pump_factor * 0.10 * 50000
+        assert cycle.calculate_pump_power(m, states, inputs) == pytest.approx(plant['p_pump_NH3_nom'] + p_vacuum)

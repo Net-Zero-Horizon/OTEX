@@ -7,6 +7,135 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Verification and validation** (``docs/validation.md``). OTEX is now
+  compared with measurements instead of other models:
+  ``scripts/validation_cases.py`` and ``tests/test_validation.py`` impose
+  measured conditions from OTEC-1 (density head), the NELHA 210 kW
+  open-cycle plant (flash and expansion) and the Saga 30 kW Uehara plant
+  (separator), and the page collects measured heat-exchanger U and seawater
+  losses next to OTEX's defaults. The separator of the Saga plant delivered
+  10-20 % less vapour than the phase equilibrium OTEX assumes.
+
+### Changed
+- **Seawater pipes have their own module, ``otex.plant.pipes``, and
+  run at the velocity of lowest LCOE.** ``otec_sizing`` searches each
+  pipe velocity between 0.1 m/s and the fastest one within
+  ``max_p``, ``u_pipes`` and ``max_d`` (until now always the fastest, in
+  0.1 m/s steps). The heat-exchanger velocity is a design parameter of
+  its own, ``SeawaterPipes.hx_velocity`` (1.0 m/s), that follows the flow
+  in operation; it was half the pipe velocity, so a slower pipe lowered
+  the heat-exchanger loss at no cost in heat transfer. The pressure drop
+  uses the seawater viscosity of Sharqawy et al. (2010) instead of a
+  fresh-water fit that was 16 % low at 25 °C. ``nominal_velocity`` is
+  2.0 m/s, the first velocity the old loop tried, so plants whose
+  fastest pipes are also the cheapest are unchanged (within 2e-5), as
+  are the 100 MW plants at 1000 m. With the 30 mm roughness of pyOTEC, a
+  20 MW plant at 3000 m got 3-12 % more net power and a 0.3-3 % lower LCOE
+  from wider pipes; with smooth pipes (below) the fastest pipes are mostly
+  the cheapest. The plant dict reports ``u_pipes_WW`` / ``u_pipes_CW``.
+- **The seawater pumps overcome the density head.** Cold water rising from
+  the intake is heavier than the warm layer around the pipe, and the
+  discharges sink back from their outlet depth (``density_head``, UNESCO
+  EOS-80 densities, warm-layer thickness from the WOA23 climatology,
+  ``scripts/warm_layer_from_woa.py``). From 1000 m that is about 9 kPa,
+  7 kPa net of the cold discharge.
+- **Pipe roughness 0.0015 mm** (PE pipe, PPI Handbook of Polyethylene
+  Pipe) instead of the 30 mm of pyOTEC. With the density head, a 100 MW
+  plant at 1000 m (27 / 5 °C, 20 km offshore) goes from 57.50 to 57.86 MW
+  net and from 27.83 to 27.65 ct/kWh; at 3000 m from 52.69 to 54.03 MW and
+  from 46.44 to 45.26 ct/kWh.
+- **Onshore plants pump and pay for their whole cold-water pipe.** The
+  pipe runs straight along the seabed from the coast to the intake depth
+  at the site (``pipe_lengths``), and the sizing gives its diameter, mass,
+  friction and pump power. The ad hoc onshore terms of
+  ``capex_opex_lcoe`` are gone: a pipeline at 8 M USD/km, 300 kg/m of
+  extra pipe and 1 %/km more pump CAPEX, with no extra friction. With
+  the other changes of this release, a 100 MW plant at 1 / 5 / 20 km from
+  the coast goes from 20.97 / 22.67 / 29.04 to 17.23 / 39.10 / 146.56
+  ct/kWh (offshore 27.28 / 27.40 / 27.83 to 19.93 / 20.01 / 20.34).
+- **Heat-exchanger seawater loss ``K_L = 30``** dynamic pressures at the
+  heat-exchanger velocity, instead of the 100 of pyOTEC, which had no
+  source: Makai's thin-foil plate units lose 14-17 kPa at 1 m/s (HNEI
+  2018-20) with U like OTEX's defaults, and 100 gave 51 kPa per heat
+  exchanger, 2.5 times the shell-and-tube and thin-foil units measured.
+  A 100 MW plant at 1000 m (27 / 5 °C, 20 km offshore) goes from 57.84 to
+  77.59 MW net and from 27.66 to 20.34 ct/kWh; at 3000 m from 55.27 to
+  75.02 MW and from 44.23 to 32.31 ct/kWh.
+- **The vacuum system of the open and hybrid cycles draws 5 %** of the
+  steam-turbine power, instead of 3.5 and 2.5 % without a source: the
+  warm-water gases and air leaks of the SERI 1 MW design with 80 %
+  compressors (Penney et al. 1984, Table 2). A 10 MW open-cycle plant
+  goes from 7.50 to 7.35 MW net.
+- **The default uncertainty ranges span the measurements**
+  (``docs/validation.md``): U_evap 2.8-5.6 and U_cond 1.8-4.2 kW/m²K
+  instead of ±10 %, ``K_L`` 10-130, and for the open and hybrid cycles
+  the vacuum system 3.5-17 %, triangular around the defaults.
+  ``get_default_parameters`` takes the ``cycle_type``, and the analyses
+  use that of their cycle when no ``config`` is given.
+- **Every LCOE is the NPV of ``lcoe_npv``**, including single-year runs:
+  ``otec_operation`` and ``lcoe_time_series`` take the ``timestamp``.
+  With the default 0.5 %/yr degradation a single-year LCOE rises by
+  about 4 %. ``lcoe_crf`` keeps the single-rate formula, which regional
+  multi-year runs report as ``LCOE_legacy``.
+- **The hybrid cycle is a closed Rankine cycle plus a flash stage** worth
+  ``hybrid_secondary_boost`` of the main turbine, with its vacuum pump.
+  ``RankineHybridCycle`` and ``RankineOpenCycle`` compute the same flows,
+  pump powers and duties as the plant model; ``Q_cond`` of the
+  absorption cycles is negative like that of the others.
+- **The polynomial ammonia liquid density** is refitted to CoolProp
+  (within 0.15 kg/m³ from -10 to 50 °C).
+- **Sobol samples come from ``SALib.sample.sobol``**, seeded with
+  ``config.seed`` (SALib ≥ 1.4.6).
+- **``get_default_config`` raises ``TypeError``** for an unknown keyword.
+- **``scripts/build_siting_layers.py``** takes the region as its argument.
+
+### Fixed
+- **The optimiser ignored the seabed depth of each site**: the start
+  point and the intake-depth constraint now use ``water_depth``.
+- **CMIP6 ``thetao`` in kelvin** was read as °C; the units attribute is
+  checked and caches written in kelvin are converted on reading.
+- **A cached CMEMS cold-water file dropped other sites** than the
+  warm-water file.
+- **HYCOM masks failed for regions across 0° longitude.**
+- **The site cache of HYCOM-verified runs** did not depend on the HYCOM
+  experiment.
+- **Uncertainty runs** kept the default CRF when the discount rate was
+  sampled.
+- **The closed and hybrid Rankine cycles pumped every working fluid with
+  the density of ammonia** (``rho_NH3``, 625 kg/m3). The pump now takes
+  the fluid's own condensate: R134a and R245fa pumped twice the work they
+  need, propane and isobutane 9-18 % too little; ammonia is unchanged. The
+  pump and turbine work of the five fluids now match a direct CoolProp
+  calculation within 0.1 %.
+
+### Removed
+- The packed lists and duplicate names of the inputs dict
+  (``pipe_properties``, ``pipe_material``, ``fluid_properties``,
+  ``temperatures``, ``U``, ``efficiencies``, ``economic_inputs``,
+  ``pressure_drop_nom``, ``eff_hyd``, ``eff_el``). Use ``max_p``, ``max_d``, ``K_L``,
+  ``roughness_pipe``, ``rho_pipe``, ``eff_sw_pump_hyd`` and
+  ``eff_sw_pump_el``.
+- ``intake_outfall_CAPEX`` from the cost breakdown (see onshore above).
+- ``rho_NH3`` from the configuration and the inputs dict, and the ammonia
+  curve fits of pyOTEC that ``enthalpies_entropies`` and
+  ``pure_fluid_saturation_pressure`` used for inputs without a cycle:
+  the inputs need ``thermodynamic_cycle`` (and ``working_fluid``), as
+  ``parameters_and_constants`` gives them.
+- Unused modules and functions: ``otex.data.netcdf``,
+  ``otex.data.multi_depth``, ``otex.economics.optimization``,
+  ``filter_sites_by_hycom_mask``, ``filter_sites_by_cmems_mask``,
+  ``get_bounds_array`` and ``get_problem_dict``.
+- ``scripts/benchmark_literature.py``. Bernardoni et al. (2019), Yeh et
+  al. (2005) and Ciappi et al. (2024) do not publish all the inputs of their
+  plants (pinch points, pipes, separator split), so agreement with them
+  depended on those choices and did not validate OTEX; the "Validated"
+  agreements of 0.5.3 were of that kind. Rebuilt from Ciappi's Tables 4, 6
+  and 7 with OTEX's 1 K pinch points, the global efficiency is 4.13 % for
+  Rankine NH3 (paper 3.77 %) and 4.76 % for Kalina (paper 3.58 %).
+- The global and Cuba case-study scripts, which belong to the studies
+  rather than to the tool.
+
 ## [0.6.0] - 2026-12-03
 
 ### Fixed
