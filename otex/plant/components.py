@@ -7,41 +7,42 @@
 #
 # Portions of this file derive from pyOTEC by Jannis K. A. Langer
 # (TU Delft), originally distributed under the EUPL-1.2. See NOTICE.
+# Original pyOTEC header: Created on Mon Feb 27 10:34:18 2023, @author: jkalanger
 """
-Created on Mon Feb 27 10:34:18 2023
+Off-design regulation of the working fluid and of the seawater flows.
 
-@author: jkalanger
+Seawater worse than at design (colder warm water, warmer cold water) moves
+the evaporating or condensing temperature by the same amount, so both heat
+exchangers keep their design temperature differences; better seawater
+leaves it at design, and the plant takes less seawater instead. The
+turbine then passes at most its design flow.
 """
 
 import numpy as np
-from .utils import (pressure_drop, _mixture_cycle, evaporator_heat, condenser_heat,
-                    pure_fluid_saturation_pressure, mixture_enthalpies, mixture_cycle_type,
-                    seawater_pump_efficiency)
+from .utils import (_mixture_cycle, evaporator_heat, condenser_heat,
+                    pure_fluid_saturation_pressure, mixture_enthalpies, mixture_cycle_type)
 from .heat_exchangers import Profile, duty_for_area, flow_for_area
 
-def pressure_regulation(T_water_profiles,otec_plant_nom,inputs,HX):
-    """Evaporating or condensing temperature [°C] and pressure [bar] of a pure fluid off-design.
+def regulated_saturation(T_water,T_sat_nom,T_water_nom,HX):
+    """Saturation temperature [°C] off-design of an evaporator (``HX='evap'``) or
+    condenser (``'cond'``) designed for ``T_sat_nom`` with seawater entering at
+    ``T_water_nom``, when the seawater enters at ``T_water``."""
+    if HX == 'evap':
+        return T_sat_nom + np.minimum(T_water - T_water_nom,0.0)
+    if HX == 'cond':
+        return T_sat_nom + np.maximum(T_water - T_water_nom,0.0)
+    raise ValueError(f"HX must be 'evap' or 'cond', got {HX!r}")
 
-    The evaporator follows the warm seawater down, keeping the design
-    temperature drop and pinch, but never runs above its design
-    temperature; the condenser follows the cold seawater up and never runs
-    below its design temperature.
+def pressure_regulation(T_water_profiles,otec_plant_nom,inputs,HX):
+    """Evaporating (``HX='evap'``) or condensing (``'cond'``) temperature [°C]
+    and pressure [bar] of a pure fluid off-design, for seawater inlet
+    temperatures ``T_water_profiles``.
     """
     if HX == 'evap':
-        T_sat_ts = np.where(T_water_profiles - otec_plant_nom['Q_evap_nom']/(otec_plant_nom['m_WW_nom']*inputs['cp_water']) - otec_plant_nom['T_evap_nom'] < inputs['T_pinch_WW'],
-                          T_water_profiles - otec_plant_nom['del_T_WW'] - inputs['T_pinch_WW'],
-                          otec_plant_nom['T_evap_nom'])
-    elif HX == 'cond':
-        T_sat_ts = np.where(otec_plant_nom['T_cond_nom'] - (T_water_profiles - otec_plant_nom['Q_cond_nom']/(otec_plant_nom['m_CW_nom']*inputs['cp_water'])) < inputs['T_pinch_CW'],
-                          T_water_profiles + otec_plant_nom['del_T_CW'] + inputs['T_pinch_CW'],
-                          otec_plant_nom['T_cond_nom'])
+        T_sat_ts = regulated_saturation(T_water_profiles,otec_plant_nom['T_evap_nom'],otec_plant_nom['T_WW_in_nom'],HX)
     else:
-        raise ValueError('Invalid heat exchanger input. Please choose between "evap" and "cond".')
-
-    # The working fluid's own saturation line, as in sizing.
-    p_sat_ts = pure_fluid_saturation_pressure(T_sat_ts,inputs)
-
-    return T_sat_ts,p_sat_ts
+        T_sat_ts = regulated_saturation(T_water_profiles,otec_plant_nom['T_cond_nom'],otec_plant_nom['T_CW_in_nom'],HX)
+    return T_sat_ts,pure_fluid_saturation_pressure(T_sat_ts,inputs)
 
 # Scalar quantities of a mixture-cycle state that operation needs.
 _MIXTURE_OPERATION_STATES = ('T_evap','T_cond','p_evap','p_cond','split_ratio','h_2','h_3','h_6',
@@ -50,11 +51,9 @@ _MIXTURE_OPERATION_STATES = ('T_evap','T_cond','p_evap','p_cond','split_ratio','
 def mixture_state_regulation(T_WW_profiles,T_CW_profiles,otec_plant_nom,inputs):
     """Off-design states of a mixture cycle (Kalina, Uehara).
 
-    The mixture analogue of :func:`pressure_regulation`: when the warm
-    seawater is colder than at design, the separator runs colder by the
-    same amount (on the 0.1 K grid of the design search) at the design
-    split ratio; it never runs warmer than at design. The condenser outlet
-    follows the cold seawater up in the same way.
+    The separator and the condenser outlet move as the saturation
+    temperatures of :func:`pressure_regulation`, on the 0.1 K grid of the
+    design search, at the design split ratio.
 
     Returns the enthalpies dict of the plant, the evaporator and condenser
     temperature profiles (:class:`~otex.plant.heat_exchangers.Profile`)
@@ -113,11 +112,6 @@ def heat_exchanger_regulation(evap_profile,cond_profile,enthalpies_ts,T_WW_profi
     (:func:`~otex.plant.heat_exchangers.flow_for_area`, with the
     heat-transfer coefficient following the flow). Both exchangers
     transfer exactly what the working fluid takes in and gives off.
-
-    This replaces the effectiveness-NTU regulation of pyOTEC, which ran
-    the evaporator-limited hours at the design turbine flow (more power
-    than the evaporator could supply) and the condenser-limited hours at
-    the design warm-water flow with less heat than that flow gives off.
     """
     cp = inputs['cp_water']
     shape = np.broadcast_shapes(np.shape(T_WW_profiles),np.shape(T_CW_profiles),evap_profile.shape)
@@ -159,20 +153,3 @@ def heat_exchanger_regulation(evap_profile,cond_profile,enthalpies_ts,T_WW_profi
 
     return {'m_NH3': m_NH3, 'm_WW': m_WW, 'T_WW_out': T_WW_out, 'Q_evap': Q_evap,
             'm_CW': m_CW, 'T_CW_out': T_CW_out, 'Q_cond': Q_cond}
-
-def seawater_pipes_operation(otec_plant_nom,inputs,m_water_ts,t_water_in,rho_water,length,A_pipes,d_pipes,roughness_pipe,K_L,u_HX):
-    
-    V_water_ts = m_water_ts/rho_water
-    u_water_ts = V_water_ts/A_pipes
-    
-    u_HX_ts = u_water_ts/2
-    
-    p_drop_ts = pressure_drop(t_water_in,u_water_ts,d_pipes,rho_water,roughness_pipe,length,K_L,u_HX_ts)
-    
-    # The efficiencies sizing used: this read only ``eff_hyd`` / ``eff_el``,
-    # so overriding ``eff_sw_pump_*`` changed the design pumps alone.
-    eff_hyd,eff_el = seawater_pump_efficiency(inputs)
-    p_pump_ts = m_water_ts/rho_water*p_drop_ts/eff_hyd/eff_el
-    
-    return p_drop_ts,p_pump_ts
-    

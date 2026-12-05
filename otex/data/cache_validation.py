@@ -3,15 +3,9 @@
 
 CMEMS and HYCOM downloads share one file name
 (``T_<depth>m_<year>_<region>_<part>.nc``) and one directory per region, and
-an existing file used to be reused on the name alone. Two things then went
-wrong without any message:
-
-* a HYCOM run picked up CMEMS files (or the reverse) and analysed the other
-  source's grid — a Jamaica HYCOM run over CMEMS files kept 3 sites out of
-  1739 and reported success;
-* files downloaded by an OTEX version that used a different download window
-  were read as if they covered the current one, dropping every site outside
-  the old window.
+the name encodes neither the data source nor the download window. A file
+reused on its name alone could hold the other source's grid, or cover a
+different window and drop every site outside it, without any error.
 """
 
 from typing import Optional
@@ -22,8 +16,7 @@ import numpy as np
 _MODEL_LAT_MIN, _MODEL_LAT_MAX = -80.0, 90.0
 
 # How many grid steps the file may fall short of the requested window. A
-# subset keeps the grid points inside the window, so it normally stops less
-# than one step short of each edge.
+# subset normally stops less than one step short of each edge.
 _EDGE_TOLERANCE_STEPS = 2.0
 
 
@@ -43,8 +36,8 @@ def detect_source(dataset) -> Optional[str]:
             or 'MERCATOR' in attrs.get('institution', '').upper()):
         return 'CMEMS'
     if not attrs:
-        # otex.data.hycom wrote no global attributes before it started
-        # tagging its files; every CMEMS product carries a full set.
+        # Untagged HYCOM files have no global attributes; every CMEMS product
+        # carries a full set.
         return 'HYCOM'
     return None
 

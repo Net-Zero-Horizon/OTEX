@@ -10,8 +10,6 @@ from otex.config import (
     OTEXConfig,
     DataConfig,
     CycleConfig,
-    PlantConfig,
-    Economics,
     parameters_and_constants,
     get_default_config,
     hours_in_year,
@@ -20,21 +18,20 @@ from otex.config import (
 
 
 class TestDataConfig:
-    """Tests for DataConfig dataclass."""
 
     def test_default_year(self):
-        """Default year should be 2020."""
+        """The default year is 2020."""
         config = DataConfig()
         assert config.year == 2020
 
     def test_auto_date_computation(self):
-        """date_start and date_end should be auto-computed from year."""
+        """date_start and date_end follow from the year."""
         config = DataConfig(year=2021)
         assert config.date_start == '2021-01-01 00:00:00'
         assert config.date_end == '2021-12-31 21:00:00'
 
     def test_explicit_dates_override(self):
-        """Explicit dates should not be overwritten."""
+        """Explicit dates are kept."""
         config = DataConfig(
             year=2021,
             date_start='2021-06-01 00:00:00',
@@ -44,42 +41,40 @@ class TestDataConfig:
         assert config.date_end == '2021-06-30 21:00:00'
 
     def test_default_source(self):
-        """Default data source should be CMEMS."""
+        """The default data source is CMEMS."""
         config = DataConfig()
         assert config.source == 'CMEMS'
 
 
 class TestCycleConfig:
-    """Tests for CycleConfig dataclass."""
 
     def test_default_cycle(self):
-        """Default cycle should be rankine_closed."""
+        """The default cycle is rankine_closed."""
         config = CycleConfig()
         assert config.cycle_type == 'rankine_closed'
 
     def test_default_fluid(self):
-        """Default fluid should be ammonia."""
+        """The default fluid is ammonia."""
         config = CycleConfig()
         assert config.fluid_type == 'ammonia'
 
     def test_ammonia_concentration(self):
-        """Ammonia concentration should have a default value."""
+        """The ammonia concentration defaults to 0.95."""
         config = CycleConfig()
         assert config.ammonia_concentration == 0.95
 
 
 class TestOTEXConfig:
-    """Tests for OTEXConfig dataclass."""
 
     def test_default_config_creation(self):
-        """Should create config with all default values."""
+        """OTEXConfig() holds the default plant, cycle and data settings."""
         config = OTEXConfig()
         assert config.plant.gross_power == -100000.0
         assert config.cycle.cycle_type == 'rankine_closed'
         assert config.data.year == 2020
 
     def test_to_legacy_dict_contains_dates(self):
-        """Legacy dict should contain year, date_start, date_end."""
+        """The legacy dict carries year, date_start and date_end."""
         config = OTEXConfig(data=DataConfig(year=2022))
         legacy = config.to_legacy_dict()
 
@@ -88,7 +83,7 @@ class TestOTEXConfig:
         assert legacy['date_end'] == '2022-12-31 21:00:00'
 
     def test_to_legacy_dict_contains_working_fluid(self):
-        """Legacy dict should contain working_fluid object."""
+        """The legacy dict carries a working-fluid object."""
         config = OTEXConfig()
         legacy = config.to_legacy_dict()
 
@@ -96,7 +91,7 @@ class TestOTEXConfig:
         assert hasattr(legacy['working_fluid'], 'saturation_pressure')
 
     def test_to_legacy_dict_contains_cycle(self):
-        """Legacy dict should contain thermodynamic_cycle object."""
+        """The legacy dict carries a thermodynamic-cycle object."""
         config = OTEXConfig()
         legacy = config.to_legacy_dict()
 
@@ -104,21 +99,21 @@ class TestOTEXConfig:
         assert hasattr(legacy['thermodynamic_cycle'], 'calculate_cycle_states')
 
     def test_to_legacy_dict_open_cycle_no_fluid(self):
-        """Open cycle should have None working_fluid."""
+        """The open cycle has no working fluid."""
         config = OTEXConfig(cycle=CycleConfig(cycle_type='rankine_open'))
         legacy = config.to_legacy_dict()
 
         assert legacy['working_fluid'] is None
 
     def test_to_legacy_dict_kalina_no_external_fluid(self):
-        """Kalina cycle should have None working_fluid (uses internal mixture)."""
+        """Kalina has no external working fluid; it uses its own mixture."""
         config = OTEXConfig(cycle=CycleConfig(cycle_type='kalina'))
         legacy = config.to_legacy_dict()
 
         assert legacy['working_fluid'] is None
 
     def test_config_strings_in_legacy_dict(self):
-        """Legacy dict should contain config_cycle_type and config_fluid_type."""
+        """The legacy dict carries config_cycle_type and config_fluid_type."""
         config = OTEXConfig(
             cycle=CycleConfig(cycle_type='kalina', fluid_type='ammonia')
         )
@@ -129,10 +124,9 @@ class TestOTEXConfig:
 
 
 class TestParametersAndConstants:
-    """Tests for parameters_and_constants function."""
 
     def test_default_parameters(self):
-        """Should return dict with default parameters."""
+        """Defaults are 100 MW gross, low cost and the closed Rankine cycle."""
         inputs = parameters_and_constants()
 
         assert inputs['p_gross'] == -100000
@@ -140,7 +134,7 @@ class TestParametersAndConstants:
         assert inputs['cycle_type'] == 'rankine_closed'
 
     def test_year_parameter(self):
-        """Year parameter should set dates correctly."""
+        """The year sets the simulation dates."""
         inputs = parameters_and_constants(year=2023)
 
         assert inputs['year'] == 2023
@@ -148,19 +142,19 @@ class TestParametersAndConstants:
         assert inputs['date_end'] == '2023-12-31 21:00:00'
 
     def test_cycle_type_parameter(self):
-        """Cycle type parameter should be passed through."""
+        """cycle_type is passed through."""
         inputs = parameters_and_constants(cycle_type='kalina')
         assert inputs['cycle_type'] == 'kalina'
 
     def test_fluid_type_parameter(self):
-        """Fluid type parameter should be passed through."""
+        """fluid_type is passed through."""
         # Use ammonia since other fluids require CoolProp
         inputs = parameters_and_constants(fluid_type='ammonia')
         assert inputs['fluid_type'] == 'ammonia'
 
     @pytest.mark.requires_coolprop
     def test_fluid_type_r134a_with_coolprop(self):
-        """R134a fluid type requires CoolProp."""
+        """R134a is available through CoolProp."""
         try:
             inputs = parameters_and_constants(fluid_type='r134a', use_coolprop=True)
             assert inputs['fluid_type'] == 'r134a'
@@ -168,43 +162,47 @@ class TestParametersAndConstants:
             pytest.skip("CoolProp not available")
 
     def test_working_fluid_created(self):
-        """Working fluid should be auto-created."""
+        """A working fluid is created by default."""
         inputs = parameters_and_constants()
         assert inputs['working_fluid'] is not None
 
     def test_thermodynamic_cycle_created(self):
-        """Thermodynamic cycle should be auto-created."""
+        """A thermodynamic cycle is created by default."""
         inputs = parameters_and_constants()
         assert inputs['thermodynamic_cycle'] is not None
 
 
 class TestGetDefaultConfig:
-    """Tests for get_default_config function."""
 
     def test_returns_otex_config(self):
-        """Should return OTEXConfig instance."""
+        """get_default_config returns an OTEXConfig."""
         config = get_default_config()
         assert isinstance(config, OTEXConfig)
 
     def test_year_alias(self):
-        """Year alias should work."""
+        """The year keyword sets the data year and dates."""
         config = get_default_config(year=2025)
         assert config.data.year == 2025
         assert config.data.date_start == '2025-01-01 00:00:00'
 
     def test_cycle_type_alias(self):
-        """Cycle type alias should work."""
+        """The cycle_type keyword sets the cycle."""
         config = get_default_config(cycle_type='uehara')
         assert config.cycle.cycle_type == 'uehara'
 
     def test_gross_power_alias(self):
-        """Gross power alias should work."""
+        """The gross_power keyword sets the plant size."""
         config = get_default_config(gross_power=-50000)
         assert config.plant.gross_power == -50000
 
+    def test_unknown_key_raises(self):
+        """A misspelt keyword is an error, not a silent default."""
+        with pytest.raises(TypeError, match='gros_power'):
+            get_default_config(gros_power=-50000)
+
 
 class TestMultiYearConfig:
-    """Tests for multi-year simulation configuration (added in 0.2.0)."""
+    """Multi-year simulation settings."""
 
     def test_default_is_single_year(self):
         config = DataConfig()
@@ -230,7 +228,7 @@ class TestMultiYearConfig:
         assert config.n_years == 1
 
     def test_year_with_explicit_end(self):
-        # Edge case: legacy `year` plus a new `year_end` extends the range.
+        # Legacy `year` plus `year_end` gives a range.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             config = DataConfig(year=2020, year_end=2022)
@@ -265,7 +263,7 @@ class TestMultiYearConfig:
         assert legacy['years'] == [2020, 2021, 2022]
         assert legacy['year_label'] == '2020-2022'
         assert legacy['hours_total'] == 26304
-        # Legacy `year` key still present, points to year_start
+        # The legacy `year` key is year_start.
         assert legacy['year'] == 2020
 
     def test_parameters_and_constants_multiyear(self):

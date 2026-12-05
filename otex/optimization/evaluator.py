@@ -1,12 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Pure evaluator: design vector ``x`` → (LCOE, intermediates).
+"""Design vector ``x`` -> LCOE and intermediates, for one site.
 
-Wraps the existing forward pipeline (``otec_sizing`` +
-``capex_opex_lcoe``) so the optimiser sees a single callable
-``f(x) -> result``. Per-site context (design temperatures, distance
-to shore, base ``inputs`` dict) is captured once via
-:class:`SiteContext` and reused across all evaluations during one
-optimisation.
+Runs ``otec_sizing`` and ``capex_opex_lcoe`` at ``x``. The per-site
+context (design temperatures, distance to shore, base ``inputs`` dict)
+is held in a :class:`SiteContext` reused across evaluations.
 """
 
 from __future__ import annotations
@@ -26,10 +23,8 @@ from .design_vector import DesignVector
 class SiteContext:
     """All site-specific information the evaluator needs.
 
-    ``inputs_template`` is treated as immutable; the evaluator makes a
-    shallow copy for every call so concurrent optimisations on
-    different sites don't clobber each other's ``p_gross``,
-    ``length_CW_inlet`` etc.
+    ``inputs_template`` is never modified: each evaluation works on a
+    shallow copy, so sites can share one template.
     """
 
     site_id: int
@@ -39,11 +34,13 @@ class SiteContext:
     T_CW_in: float                       # °C, design (typically median)
     dist_shore: float                    # km
     eff_trans: float                     # transmission efficiency at this site
-    inputs_template: Dict[str, Any]      # template (will be copied per-call)
+    inputs_template: Dict[str, Any]      # copied on every evaluation
     cost_level: str = 'low_cost'
-    # Outlet pipe lengths are fixed per template; CW inlet length is
-    # set from the design variable depth_CW.
+    # Cold-water outlet length [m]; length_CW = depth_CW + this.
     pipe_outlet_extra_m: float = 60.0    # matches SeawaterPipes.cw_outlet_length
+    # Water depth at the site [m, positive]; the cold-water intake cannot
+    # go deeper. None: no limit.
+    water_depth: Optional[float] = None
 
 
 @dataclass
@@ -52,7 +49,6 @@ class DesignResult:
 
     x: DesignVector
 
-    # Headline numbers
     lcoe: float                          # ¢/kWh
     p_net: float                         # kW, negative = output
     p_pump_total: float                  # kW
@@ -60,27 +56,24 @@ class DesignResult:
     opex: float                          # USD/yr
     eff_net: float                       # dimensionless
 
-    # Heat-exchanger / pipe intermediates the constraints look at
+    # Intermediates the constraints use
     T_evap: float                        # °C
     T_cond: float                        # °C
     D_pipe_WW: float                     # m, pipe inner diameter (warm)
     D_pipe_CW: float                     # m, pipe inner diameter (cold)
     p_pump_WW: float                     # kW, warm pipe pumping power
     p_pump_CW: float                     # kW, cold pipe pumping power
-    # Site-derived limit fields the constraints need but the evaluator
-    # has access to via the context.
+    # 'capex_components' (cost breakdown) and 'plant_raw' (otec_sizing output)
     extras: Dict[str, Any] = field(default_factory=dict)
     # Smallest seawater-to-working-fluid temperature difference in each
-    # exchanger [K], for the mixture cycles whose working fluid changes
-    # temperature along it. NaN: the working fluid is isothermal and the
-    # pinch is at the seawater outlet (T_evap / T_cond above).
+    # exchanger [K], for the mixture cycles. NaN for an isothermal fluid,
+    # whose pinch is at the seawater outlet (T_evap / T_cond above).
     pinch_evap: float = float('nan')
     pinch_cond: float = float('nan')
 
     @property
     def feasible(self) -> bool:
-        """Quick sanity flag — the optimisation will look at the
-        constraint vector for the rigorous answer."""
+        """Positive LCOE and net output; the constraints decide true feasibility."""
         return (
             np.isfinite(self.lcoe) and self.lcoe > 0
             and np.isfinite(self.p_net) and self.p_net < 0
@@ -88,7 +81,7 @@ class DesignResult:
 
 
 def _scalar(arr_like):
-    """Robust scalar conversion (handles 0-d arrays / 1-element vectors)."""
+    """First element as a float, NaN if empty."""
     a = np.asarray(arr_like).ravel()
     if a.size == 0:
         return float('nan')
@@ -98,30 +91,24 @@ def _scalar(arr_like):
 def evaluate(x: DesignVector, site: SiteContext) -> DesignResult:
     """Run the forward pipeline once at the design vector ``x``.
 
-    The function is **pure** in the sense that it does not mutate
-    ``site.inputs_template``; it operates on a local copy and
-    returns a :class:`DesignResult`.
+    Works on a copy of ``site.inputs_template`` and leaves it unchanged.
     """
     inputs = copy.copy(site.inputs_template)
 
-    # Inject the design vector. p_gross uses OTEX's negative-output
-    # convention; sizing.py reads inputs['p_gross'] directly.
+    # p_gross is negative (output); sizing reads inputs['p_gross'].
     inputs['p_gross'] = float(x.p_gross)
     inputs['length_CW_inlet'] = float(x.depth_CW)
     inputs['length_CW'] = float(x.depth_CW) + site.pipe_outlet_extra_m
 
-    # Site-derived numbers expected by capex_opex_lcoe.
     inputs['dist_shore'] = np.array([[site.dist_shore]], dtype=np.float64)
     inputs['eff_trans'] = np.array([[site.eff_trans]], dtype=np.float64)
 
-    # Siting hazard multipliers default to zero in the optimiser; users
-    # who want the siting penalty included can set them in the template.
+    # Siting hazards default to zero; set them in the template to include
+    # the siting penalty.
     for k in ('ais_density_pct', 'pga_475', 'cyclone_freq_per_yr'):
         inputs.setdefault(k, np.zeros((1, 1), dtype=np.float64))
 
-    # Run the design-point pipeline. otec_sizing is the existing
-    # OTEX call; we feed it scalar temperatures so it produces a
-    # scalar plant.
+    # One-element temperature arrays give a single plant.
     T_WW_in = np.array([site.T_WW_in], dtype=np.float64)
     T_CW_in = np.array([site.T_CW_in], dtype=np.float64)
 

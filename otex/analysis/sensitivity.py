@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Sensitivity Analysis for OTEC plants.
+Sensitivity analysis for OTEC plants.
 
-Implements:
-- Sobol sensitivity analysis (global, variance-based)
-- Tornado diagram analysis (local, one-at-a-time)
+- Sobol indices (global, variance-based), with SALib's Saltelli sampling
+- Tornado analysis (local, one at a time)
 """
 
 import os
@@ -15,6 +14,7 @@ import numpy as np
 from tqdm import tqdm
 
 from .distributions import UncertaintyConfig, get_default_parameters
+from .uncertainty import _run_model
 
 
 @dataclass
@@ -25,10 +25,10 @@ class SobolResults:
     Attributes:
         S1: First-order sensitivity indices
         ST: Total-order sensitivity indices
-        S1_conf: Confidence intervals for S1
-        ST_conf: Confidence intervals for ST
+        S1_conf: SALib confidence intervals for S1
+        ST_conf: SALib confidence intervals for ST
         parameter_names: Names of parameters
-        output_name: Name of output variable analyzed
+        output_name: Output variable analysed
     """
     S1: np.ndarray
     ST: np.ndarray
@@ -39,13 +39,10 @@ class SobolResults:
 
     def get_ranking(self, index: str = 'ST') -> List[Tuple[str, float]]:
         """
-        Get parameters ranked by importance.
+        (parameter_name, index) pairs sorted by absolute value, largest first.
 
         Args:
-            index: 'S1' for first-order or 'ST' for total-order
-
-        Returns:
-            List of (parameter_name, index_value) sorted by importance
+            index: 'S1' for first-order, anything else for total-order
         """
         indices = self.S1 if index == 'S1' else self.ST
         ranking = sorted(
@@ -56,7 +53,7 @@ class SobolResults:
         return ranking
 
     def to_dict(self) -> Dict:
-        """Convert results to dictionary."""
+        """Indices by parameter name, both rankings and the output name."""
         return {
             'S1': dict(zip(self.parameter_names, self.S1)),
             'ST': dict(zip(self.parameter_names, self.ST)),
@@ -67,20 +64,12 @@ class SobolResults:
 
     def to_dataframe(self, config=None):
         """
-        Return a pandas DataFrame with the Sobol sensitivity indices.
-
-        Columns include ``ST_rank``, ``S1_rank``, ``parameter``, ``category``,
-        ``S1``, ``S1_conf``, ``ST``, ``ST_conf``, ``interactions``,
-        ``S1_pct``, ``ST_pct``, and ``output_name``.
+        The indices as a DataFrame; see :func:`otex.analysis.export.make_sobol_df`.
 
         Parameters
         ----------
         config : UncertaintyConfig, optional
-            If provided, adds parameter categories.
-
-        Returns
-        -------
-        pd.DataFrame
+            Supplies the parameter categories.
         """
         from .export import make_sobol_df
         return make_sobol_df(self, config=config)
@@ -93,11 +82,11 @@ class TornadoResults:
 
     Attributes:
         parameter_names: Names of parameters
-        low_values: Output values with parameter at low bound
-        high_values: Output values with parameter at high bound
-        baseline: Output value with all parameters at nominal
-        swings: Total swing (high - low) for each parameter
-        output_name: Name of output variable analyzed
+        low_values: Output with the parameter at its low value
+        high_values: Output with the parameter at its high value
+        baseline: Output with all parameters at nominal
+        swings: high_values - low_values (computed if not given)
+        output_name: Output variable analysed
     """
     parameter_names: List[str]
     low_values: np.ndarray
@@ -107,16 +96,12 @@ class TornadoResults:
     output_name: str = 'lcoe'
 
     def __post_init__(self):
-        """Compute swings if not provided."""
         if len(self.swings) == 0:
             self.swings = self.high_values - self.low_values
 
     def get_ranking(self) -> List[Tuple[str, float]]:
         """
-        Get parameters ranked by swing magnitude.
-
-        Returns:
-            List of (parameter_name, swing) sorted by absolute swing
+        (parameter_name, swing) pairs sorted by absolute swing, largest first.
         """
         ranking = sorted(
             zip(self.parameter_names, self.swings),
@@ -126,7 +111,7 @@ class TornadoResults:
         return ranking
 
     def to_dict(self) -> Dict:
-        """Convert results to dictionary."""
+        """All fields as plain lists, plus the ranking."""
         return {
             'parameter_names': self.parameter_names,
             'low_values': self.low_values.tolist(),
@@ -139,117 +124,15 @@ class TornadoResults:
 
     def to_dataframe(self, config=None):
         """
-        Return a pandas DataFrame with the OAT (tornado) sensitivity results.
-
-        Columns include ``rank``, ``parameter``, ``category``, ``nominal``,
-        ``low_bound``, ``high_bound``, ``output_baseline``, ``output_at_low``,
-        ``output_at_high``, ``swing_abs``, ``swing_pct``, and ``output_name``.
+        The results as a DataFrame; see :func:`otex.analysis.export.make_tornado_df`.
 
         Parameters
         ----------
         config : UncertaintyConfig, optional
-            If provided, adds parameter categories, nominals, and bounds.
-
-        Returns
-        -------
-        pd.DataFrame
+            Supplies the parameter categories, nominals and bounds.
         """
         from .export import make_tornado_df
         return make_tornado_df(self, config=config)
-
-
-def _run_model(
-    T_WW: float,
-    T_CW: float,
-    param_overrides: Dict[str, float],
-    p_gross: float = -100000,
-    cost_level: str = 'low_cost',
-    cycle_type: str = 'rankine_closed',
-    fluid_type: str = 'ammonia',
-    installation_type: str = 'offshore',
-    use_coolprop: bool = True,
-) -> Dict[str, float]:
-    """
-    Run OTEC model with parameter overrides.
-
-    Args:
-        T_WW: Warm water temperature
-        T_CW: Cold water temperature
-        param_overrides: Dictionary of parameter names to values
-        p_gross: Gross power output
-        cost_level: Cost scenario
-        cycle_type, fluid_type, installation_type, use_coolprop: forwarded
-            to ``parameters_and_constants`` so Sobol/Tornado evaluate the
-            *requested* cycle (not the default rankine_closed).
-
-    Returns:
-        Dictionary with 'lcoe', 'net_power', 'capex', 'opex'
-    """
-    from otex.config import parameters_and_constants
-    from otex.plant.sizing import otec_sizing
-    from otex.economics.costs import capex_opex_lcoe
-
-    try:
-        inputs = parameters_and_constants(
-            p_gross=p_gross, cost_level=cost_level,
-            cycle_type=cycle_type, fluid_type=fluid_type,
-            installation_type=installation_type,
-            use_coolprop=use_coolprop,
-        )
-
-        # Apply parameter overrides
-        for name, value in param_overrides.items():
-            if name == 'turbine_isentropic_efficiency':
-                inputs['eff_isen_turb'] = value
-            elif name == 'pump_isentropic_efficiency':
-                inputs['eff_isen_pump'] = value
-            elif name == 'U_evap':
-                inputs['U_evap'] = value
-            elif name == 'U_cond':
-                inputs['U_cond'] = value
-            elif name == 'discount_rate':
-                inputs['discount_rate'] = value
-                r = value
-                n = inputs['lifetime']
-                inputs['crf'] = r * (1 + r)**n / ((1 + r)**n - 1)
-            else:
-                # For cost factors and other parameters, add directly
-                inputs[name] = value
-
-        del_T_WW = 3.0
-        del_T_CW = 3.0
-
-        # Set distance to shore and transmission efficiency
-        dist_shore = 10.0  # Default distance in km
-        inputs['dist_shore'] = np.array([dist_shore])
-
-        # Calculate transmission efficiency based on distance
-        threshold = inputs.get('threshold_AC_DC', 50.0)
-        if dist_shore <= threshold:
-            eff_trans = 0.979 - 1e-6 * dist_shore**2 - 9e-5 * dist_shore
-        else:
-            eff_trans = 0.964 - 8e-5 * dist_shore
-        inputs['eff_trans'] = eff_trans
-
-        T_WW_arr = np.array([T_WW])
-        T_CW_arr = np.array([T_CW])
-
-        plant = otec_sizing(T_WW_arr, T_CW_arr, del_T_WW, del_T_CW, inputs, cost_level)
-        _, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, cost_level)
-
-        return {
-            'lcoe': float(lcoe[0]),
-            'net_power': float(plant['p_net_nom'][0]),
-            'capex': float(capex[0]),
-            'opex': float(opex[0])
-        }
-    except Exception:
-        return {
-            'lcoe': np.nan,
-            'net_power': np.nan,
-            'capex': np.nan,
-            'opex': np.nan
-        }
 
 
 def _run_model_args(args: tuple) -> Dict[str, float]:
@@ -259,9 +142,7 @@ def _run_model_args(args: tuple) -> Dict[str, float]:
 
 class SobolAnalysis:
     """
-    Global sensitivity analysis using Sobol indices.
-
-    Requires SALib library for Saltelli sampling and Sobol analysis.
+    Global sensitivity analysis with Sobol indices (needs SALib).
 
     Example:
         >>> from otex.analysis import SobolAnalysis
@@ -286,16 +167,15 @@ class SobolAnalysis:
         use_coolprop: bool = True,
     ):
         """
-        Initialize Sobol analysis.
-        cycle_type/fluid_type/installation_type/use_coolprop are forwarded
-        to ``parameters_and_constants`` so the indices reflect the
-        requested cycle, not the silent default.
+        ``n_samples`` is the Saltelli base sample N: the model runs
+        N * (n_params + 2) times, or N * (2 * n_params + 2) with
+        ``calc_second_order``.
         """
         self.T_WW = T_WW
         self.T_CW = T_CW
         self.n_samples = n_samples
         self.calc_second_order = calc_second_order
-        self.config = config or UncertaintyConfig()
+        self.config = config or UncertaintyConfig(parameters=get_default_parameters(cycle_type, installation_type))
         self.p_gross = p_gross
         self.cost_level = cost_level
         self.cycle_type = cycle_type
@@ -308,14 +188,13 @@ class SobolAnalysis:
         Run Sobol sensitivity analysis.
 
         Args:
-            output: Output variable to analyze ('lcoe', 'net_power', 'capex')
-            show_progress: Whether to show progress bar
+            output: 'lcoe', 'net_power', 'capex' or 'opex'
 
-        Returns:
-            SobolResults with sensitivity indices
+        Raises:
+            ImportError: SALib is not installed.
         """
         try:
-            from SALib.sample import saltelli
+            from SALib.sample import sobol as sobol_sample
             from SALib.analyze import sobol
         except ImportError:
             raise ImportError(
@@ -323,14 +202,19 @@ class SobolAnalysis:
                 "Install with: pip install SALib"
             )
 
-        problem = self.config.get_problem_dict()
-
-        # Generate Saltelli samples
-        param_values = saltelli.sample(
-            problem,
-            self.n_samples,
-            calc_second_order=self.calc_second_order
-        )
+        # The indices are computed on a uniform sample of the unit cube; each
+        # column maps to its parameter through the inverse CDF, as in the
+        # Monte Carlo sampling.
+        params = self.config.parameters
+        problem = {
+            'num_vars': len(params),
+            'names': [p.name for p in params],
+            'bounds': [[0.0, 1.0]] * len(params),
+        }
+        unit = sobol_sample.sample(problem, self.n_samples,
+                                   calc_second_order=self.calc_second_order,
+                                   seed=self.config.seed)
+        param_values = np.column_stack([p.ppf(unit[:, i]) for i, p in enumerate(params)])
 
         n_runs = param_values.shape[0]
         args_list = [
@@ -340,11 +224,7 @@ class SobolAnalysis:
             for values in param_values
         ]
 
-        # A sample takes a few hundredths of a second with the Rankine
-        # cycles and up to a few seconds with Kalina and Uehara, whose
-        # design follows the mixture along both heat exchangers; the
-        # Saltelli scheme asks for n_samples * (n_params + 2) of them.
-        # Run them in parallel, as the Monte Carlo analysis does.
+        # A run takes up to a few seconds with Kalina and Uehara.
         if self.config.parallel and n_runs > 10:
             workers = self.config.n_workers or os.cpu_count() or 1
             with ProcessPoolExecutor(max_workers=workers) as executor:
@@ -359,13 +239,11 @@ class SobolAnalysis:
                 iterator = tqdm(iterator, desc=f"Sobol ({output})")
             Y = np.array([_run_model_args(args)[output] for args in iterator], dtype=float)
 
-        # Handle NaN values
+        # SALib needs every run, so failed ones take the mean of the rest.
         valid_mask = ~np.isnan(Y)
         if not np.all(valid_mask):
-            # Replace NaN with mean of valid values for analysis
             Y[~valid_mask] = np.nanmean(Y)
 
-        # Analyze
         Si = sobol.analyze(
             problem, Y,
             calc_second_order=self.calc_second_order,
@@ -386,7 +264,7 @@ class TornadoAnalysis:
     """
     One-at-a-time sensitivity analysis for tornado diagrams.
 
-    Varies each parameter individually while holding others at nominal.
+    Varies each parameter alone, with the others at nominal.
 
     Example:
         >>> from otex.analysis import TornadoAnalysis
@@ -410,10 +288,7 @@ class TornadoAnalysis:
         use_coolprop: bool = True,
     ):
         """
-        Initialize Tornado analysis.
-        cycle_type/fluid_type/installation_type/use_coolprop are forwarded
-        to ``parameters_and_constants`` so the swings reflect the
-        requested cycle, not the silent default.
+        ``variation_pct`` applies only to ``run(use_bounds=False)``.
         """
         self.cycle_type = cycle_type
         self.fluid_type = fluid_type
@@ -422,12 +297,12 @@ class TornadoAnalysis:
         self.T_WW = T_WW
         self.T_CW = T_CW
         self.variation_pct = variation_pct
-        self.config = config or UncertaintyConfig()
+        self.config = config or UncertaintyConfig(parameters=get_default_parameters(cycle_type, installation_type))
         self.p_gross = p_gross
         self.cost_level = cost_level
 
     def _get_parameter_bounds(self, param) -> Tuple[float, float]:
-        """Get low and high values for a parameter."""
+        """Low and high values: the bounds, or mean ± 2 std for a normal."""
         if param.distribution == 'uniform':
             return param.bounds[0], param.bounds[1]
         elif param.distribution == 'normal':
@@ -446,18 +321,13 @@ class TornadoAnalysis:
         Run tornado analysis.
 
         Args:
-            output: Output variable to analyze
-            use_bounds: If True, use parameter bounds; if False, use ±variation_pct
-            show_progress: Whether to show progress bar
-
-        Returns:
-            TornadoResults with swing values for each parameter
+            output: 'lcoe', 'net_power', 'capex' or 'opex'
+            use_bounds: If False, use nominal ± variation_pct %
         """
         params = self.config.parameters
         n_params = len(params)
         param_names = [p.name for p in params]
 
-        # Get baseline (all nominal values)
         nominal_overrides = {p.name: p.nominal for p in params}
         baseline_result = _run_model(
             self.T_WW, self.T_CW, nominal_overrides,
@@ -475,7 +345,6 @@ class TornadoAnalysis:
             iterator = tqdm(list(iterator), desc=f"Tornado ({output})")
 
         for i, param in iterator:
-            # Determine low and high values
             if use_bounds:
                 low_val, high_val = self._get_parameter_bounds(param)
             else:
@@ -483,7 +352,6 @@ class TornadoAnalysis:
                 low_val = param.nominal * (1 - pct)
                 high_val = param.nominal * (1 + pct)
 
-            # Run with low value
             overrides = nominal_overrides.copy()
             overrides[param.name] = low_val
             result_low = _run_model(
@@ -494,7 +362,6 @@ class TornadoAnalysis:
             )
             low_values[i] = result_low[output]
 
-            # Run with high value
             overrides[param.name] = high_val
             result_high = _run_model(
                 self.T_WW, self.T_CW, overrides,

@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
 """Unit tests for the CMIP6 climate-scenario module.
 
-Network access is mocked everywhere — these tests fabricate small
-xarray.Dataset objects and patch ``xr.open_zarr`` so the code paths
-that fetch from Pangeo Zarr exercise the same logic without ever
-touching the network.
+Network access is mocked: the tests build small xarray datasets and
+patch ``_open_zarr_anonymous`` instead of reading Pangeo Zarr stores.
 """
 
 from __future__ import annotations
@@ -13,11 +11,18 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-import pytest
 import xarray as xr
+
+import pytest
 
 from otex.config import ClimateConfig, OTEXConfig
 from otex.data.regions import BBox
+
+
+@pytest.fixture(autouse=True)
+def _private_cache(tmp_path, monkeypatch):
+    """Keep the synthetic CMIP6 slices out of the user's cache."""
+    monkeypatch.setenv('OTEX_CACHE_DIR', str(tmp_path))
 
 
 def _synthetic_thetao_ds(
@@ -26,16 +31,12 @@ def _synthetic_thetao_ds(
     base_temp_K: float = 301.0,    # ~28°C
     warming_K: float = 0.0,
     start_year: int = 1990,
-    n_months: int = 12 * 120,       # 120 years — covers historical + SSPs
+    n_months: int = 12 * 120,       # 120 years: covers historical and SSP windows
     n_levels: int = 5,
 ) -> xr.Dataset:
-    """Build a tiny dataset that mimics CMIP6 monthly thetao.
+    """Build a tiny curvilinear dataset that mimics CMIP6 monthly thetao.
 
-    Curvilinear grid (j, i) with 2-D latitude/longitude coords, depth
-    levels in metres, time as monthly DatetimeIndex spanning enough
-    years to cover both the baseline window (1995-2014) and any
-    plausible target year (2030-2080+). ``warming_K`` is added
-    uniformly to make deltas easy to predict.
+    ``warming_K`` is added uniformly so the deltas are easy to predict.
     """
     n_j, n_i = lat_grid.shape
     times = pd.date_range(f'{start_year}-01-15', periods=n_months, freq='MS')
@@ -90,8 +91,7 @@ class TestClimateConfig:
 class TestClimateDelta:
 
     def _patch_open(self, lat_grid, lon_grid, *, historical_K=0.0, future_K=0.0):
-        """Patch ``_open_zarr_anonymous`` so historical and SSP URLs
-        return synthetic datasets with the chosen warming offsets."""
+        """Patch ``_open_zarr_anonymous`` to return synthetic historical and SSP datasets."""
 
         def fake_open(url):
             warming = historical_K if 'historical' in url else future_K
@@ -115,8 +115,7 @@ class TestClimateDelta:
         assert (df['delta_C'] == 0).all()
 
     def test_uniform_warming_yields_uniform_delta(self):
-        """If the GCM is +2 K everywhere in the future relative to the
-        baseline, the per-cell delta must be ≈ +2."""
+        """A uniform +2 K future warming gives a +2 K delta in every cell."""
         from otex.data.climate import compute_delta_field
 
         lat_grid, lon_grid = _make_grid()
@@ -130,16 +129,34 @@ class TestClimateDelta:
             )
 
         assert df['delta_C'].notna().all()
-        # Allow numerical noise from the time-mean of the synthetic noise.
+        # Tolerance covers the time mean of the synthetic noise.
         np.testing.assert_allclose(df['delta_C'].mean(), target_K, atol=0.05)
         assert df['delta_C'].std() < 0.1
 
+    @pytest.mark.parametrize('units, offset', [('degC', 0.0), ('K', 273.15)])
+    def test_thetao_in_celsius(self, units, offset):
+        from otex.data.climate import fetch_thetao_mean
+        lat_grid, lon_grid = _make_grid()
+        ds = _synthetic_thetao_ds(lat_grid, lon_grid, base_temp_K=28.0 + offset)
+        ds['thetao'].attrs['units'] = units
+        with patch('otex.data.climate._open_zarr_anonymous', return_value=ds):
+            df = fetch_thetao_mean('CanESM5', 'historical', (1995, 2014), 20.0,
+                                   BBox(north=20, south=10, east=-70, west=-85))
+        np.testing.assert_allclose(df['thetao_C'].mean(), 28.0, atol=0.05)
+
+    def test_legacy_cache_in_celsius(self):
+        """A cache written as degC - 273.15 reads back in °C."""
+        from otex.data.climate import _bbox_hash, _cache_dir, fetch_thetao_mean
+        bbox = BBox(north=20, south=10, east=-70, west=-85)
+        path = _cache_dir() / f'thetao_CanESM5_historical_1995-2014_d20_{_bbox_hash(bbox)}.parquet'
+        pd.DataFrame({'lon': [-80.0], 'lat': [15.0], 'thetao_C': [28.0 - 273.15]}).to_parquet(path)
+        df = fetch_thetao_mean('CanESM5', 'historical', (1995, 2014), 20.0, bbox)
+        assert df['thetao_C'].iloc[0] == pytest.approx(28.0)
+
     def test_delta_at_points_matches_field_mean_for_uniform_delta(self):
-        """When the delta field is uniform, the interpolated values at
-        any target points must equal that uniform value."""
+        """A uniform delta field interpolates to the same value at any point."""
         from otex.data.climate import EnsembleDelta, delta_at_points
 
-        # Synthetic ensemble result: 100 grid pts, delta = +1.5 °C uniform.
         rng = np.random.default_rng(1)
         lon = rng.uniform(-85, -70, 100)
         lat = rng.uniform(10, 20, 100)
@@ -156,7 +173,7 @@ class TestClimateDelta:
 
 
 class TestSliceBbox:
-    """Defensive checks on the bbox slicer used internally."""
+    """Bounding-box slicing of a curvilinear grid."""
 
     def test_returns_subset_of_curvilinear_grid(self):
         from otex.data.climate import _slice_bbox
@@ -166,10 +183,9 @@ class TestSliceBbox:
         ds = _synthetic_thetao_ds(lat_grid, lon_grid)
         sub = _slice_bbox(ds, BBox(north=15, south=10, east=-70, west=-80))
 
-        # The sliced dataset must be smaller than the global one.
         assert sub.sizes['j'] < ds.sizes['j']
         assert sub.sizes['i'] < ds.sizes['i']
-        # And cover the requested bbox interior at least.
+        # The subset still covers the requested box.
         lats_in = sub['latitude'].values
         lons_in = np.where(
             sub['longitude'].values > 180,

@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """
 OTEX Economics Module
-Cost analysis, LCOE calculations, and optimization.
+Capital and operating costs, LCOE, degradation and OPEX escalation.
 """
 
 from .costs import (
     capex_opex_lcoe,
     lcoe_time_series,
     lcoe_npv,
+    transmission_efficiency,
 )
 from .cost_schemes import (
     CostScheme,
@@ -27,6 +28,7 @@ __all__ = [
     "capex_opex_lcoe",
     "lcoe_time_series",
     "lcoe_npv",
+    "transmission_efficiency",
     "CostScheme",
     "LOW_COST",
     "HIGH_COST",

@@ -1,21 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Multi-source electricity demand lookup.
+"""Annual electricity demand (TWh/yr) per country from public sources.
 
-Replaces the bundled ``country_demand.csv`` shipped with earlier OTEX
-releases. Annual electricity demand (TWh/yr) for a country is queried,
-in order, from the following public sources:
+Queried in order:
 
-1. **Our World in Data** — bulk
-   ``owid-energy-data.csv`` download, cached once locally. Covers
-   ~214 ISO 3166-1 alpha-3 codes through year-1.
-2. **World Bank Open Data API** — derived as
-   ``EG.USE.ELEC.KH.PC * SP.POP.TOTL / 1e9`` (per-capita consumption
-   times total population). Slower but covers some territories that
-   OWID misses.
+1. Our World in Data, from the bulk ``owid-energy-data.csv``
+   (latest year with ``electricity_demand``).
+2. World Bank Open Data API, as ``EG.USE.ELEC.KH.PC * SP.POP.TOTL / 1e9``
+   (per-capita consumption times population). Covers some territories
+   that OWID misses.
 
-Both providers are free and require no authentication. Each result is
-cached in ``~/.otex/cache/demand/`` so subsequent calls are
-sub-millisecond.
+Neither needs authentication. The OWID CSV and each World Bank result are
+cached under ``$OTEX_CACHE_DIR/demand`` (default ``~/.otex/cache/demand``).
 """
 
 from __future__ import annotations
@@ -43,8 +38,6 @@ def _cache_dir() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     return d
 
-
-# ── Provider 1: Our World in Data (bulk CSV) ──────────────────────────
 
 _owid_df_cache: Optional[pd.DataFrame] = None
 
@@ -76,9 +69,6 @@ def _fetch_owid(iso_a3: str) -> Optional[Tuple[float, int]]:
     return float(latest["electricity_demand"]), int(latest["year"])
 
 
-# ── Provider 2: World Bank Open Data API ──────────────────────────────
-
-
 def _wb_get(iso_a3: str, indicator: str) -> Optional[Tuple[float, int]]:
     """Fetch the most recent value for a World Bank indicator."""
     url = f"{WB_BASE}/country/{iso_a3}/indicator/{indicator}?format=json&mrv=1"
@@ -93,10 +83,7 @@ def _wb_get(iso_a3: str, indicator: str) -> Optional[Tuple[float, int]]:
 
 
 def _fetch_world_bank(iso_a3: str) -> Optional[Tuple[float, int]]:
-    """Total demand (TWh) = per-capita kWh × population / 1e9.
-
-    Result is cached as JSON to avoid hitting the API twice per country.
-    """
+    """Total demand (TWh) = per-capita kWh × population / 1e9, cached as JSON per country."""
     cache_file = _cache_dir() / f"wb_{iso_a3}.json"
     if cache_file.exists():
         twh, year = json.loads(cache_file.read_text())
@@ -117,9 +104,6 @@ def _fetch_world_bank(iso_a3: str) -> Optional[Tuple[float, int]]:
     return twh, year
 
 
-# ── Public multi-source API ───────────────────────────────────────────
-
-
 _DEFAULT_PROVIDERS: Tuple[Tuple[str, Callable[[str], Optional[Tuple[float, int]]]], ...] = (
     ("owid", _fetch_owid),
     ("world_bank", _fetch_world_bank),
@@ -133,7 +117,8 @@ def fetch_demand_TWh(
 ) -> Tuple[Optional[float], Optional[str], Optional[int]]:
     """Return ``(demand_TWh, source_name, year)`` or ``(None, None, None)``.
 
-    Tries each provider in order; the first to return a value wins.
+    Tries each provider in order; the first to return a value wins. A
+    provider that raises is skipped.
 
     Parameters
     ----------

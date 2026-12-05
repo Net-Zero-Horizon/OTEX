@@ -1,17 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-Tests for the siting layer: configuration plumbing, hazard cost multipliers,
-graceful degradation when geospatial extras are not installed, and regression
-tests for raster-sampling bugs found during the Jamaica smoke test (NaN
-propagation in masked rasters; int-dtype rasters refusing NaN fill).
+Tests for the siting layer: configuration, hazard cost multipliers, fallbacks
+when layers are missing, and raster sampling.
 
-These tests deliberately avoid the network and any real WDPA / vessel
-density / GEM / IBTrACS files. They cover the plumbing only; an integration
-test against real layers would belong in tests/integration/ once a fixture
-is available.
+No network access and no real WDPA, vessel density, GEM or IBTrACS files.
 """
 
-import importlib
 import zipfile
 
 import numpy as np
@@ -49,8 +43,7 @@ class TestSitingConfig:
         assert 'siting_mpa_buffer_km' in legacy
 
     def test_legacy_function_still_works(self):
-        # Backward compatibility: parameters_and_constants must still produce
-        # a dict with all siting keys present and defaults benign.
+        # parameters_and_constants carries the siting keys with neutral defaults.
         inputs = parameters_and_constants()
         assert inputs['siting_enable_mpa_filter'] is False
         assert inputs['siting_enable_ais_filter'] is False
@@ -58,42 +51,53 @@ class TestSitingConfig:
 
 
 class TestHazardMultipliers:
-    """Verify the formulas in costs.py without invoking the full plant."""
+    """capex_opex_lcoe scales CAPEX and OPEX by the siting risk multipliers."""
 
-    @staticmethod
-    def _multipliers(ais_pct, pga_g, cyc_yr,
-                     w_ais=0.2, w_seismic=0.15, w_cyclone=0.25,
-                     ais_norm_pct=95.0, pga_ref=0.4, cyc_ref=0.5):
-        ais_norm = np.clip(ais_pct / ais_norm_pct, 0.0, 1.0)
-        pga_norm = np.clip(pga_g / pga_ref, 0.0, 1.0)
-        cyc_norm = np.clip(cyc_yr / cyc_ref, 0.0, 1.0)
-        capex = 1.0 + w_ais * ais_norm + w_seismic * pga_norm
-        opex = 1.0 + w_ais * ais_norm + w_cyclone * cyc_norm
-        return capex, opex
+    @pytest.fixture(scope='class')
+    def plant(self):
+        from otex.plant.sizing import otec_sizing
+        inputs = parameters_and_constants(p_gross=-50000, cost_level='low_cost')
+        inputs['dist_shore'] = np.array([20.0])
+        plant = otec_sizing(np.array([28.0]), np.array([5.0]), 3.0, 3.0, inputs, 'low_cost')
+        return plant, inputs
 
-    def test_zero_hazards_no_penalty(self):
-        capex, opex = self._multipliers(0.0, 0.0, 0.0)
+    @pytest.fixture
+    def multipliers(self, plant):
+        from otex.economics.costs import capex_opex_lcoe
+        plant_nom, inputs = plant
+        weights = dict(siting_w_ais=0.2, siting_w_seismic=0.15, siting_w_cyclone=0.25)
+        _, capex_0, opex_0, _ = capex_opex_lcoe(plant_nom, dict(inputs, **weights), 'low_cost')
+
+        def ratios(ais_pct, pga_g, cyc_yr):
+            hazards = dict(inputs, **weights, ais_density_pct=ais_pct, pga_475=pga_g,
+                           cyclone_freq_per_yr=cyc_yr)
+            _, capex, opex, _ = capex_opex_lcoe(plant_nom, hazards, 'low_cost')
+            return float(np.ravel(capex / capex_0)[0]), float(np.ravel(opex / opex_0)[0])
+        return ratios
+
+    def test_zero_hazards_no_penalty(self, multipliers):
+        capex, opex = multipliers(0.0, 0.0, 0.0)
         assert capex == pytest.approx(1.0)
         assert opex == pytest.approx(1.0)
 
-    def test_seismic_only_hits_capex(self):
-        capex, opex = self._multipliers(0.0, 0.4, 0.0)
+    def test_seismic_only_hits_capex(self, multipliers):
+        capex, opex = multipliers(0.0, 0.4, 0.0)
         assert capex == pytest.approx(1.15)
         assert opex == pytest.approx(1.0)
 
-    def test_cyclone_only_hits_opex(self):
-        capex, opex = self._multipliers(0.0, 0.0, 0.5)
+    def test_cyclone_only_hits_opex(self, multipliers):
+        capex, opex = multipliers(0.0, 0.0, 0.5)
         assert capex == pytest.approx(1.0)
         assert opex == pytest.approx(1.25)
 
-    def test_ais_hits_both(self):
-        capex, opex = self._multipliers(95.0, 0.0, 0.0)
+    def test_ais_hits_both(self, multipliers):
+        capex, opex = multipliers(95.0, 0.0, 0.0)
         assert capex == pytest.approx(1.20)
         assert opex == pytest.approx(1.20)
 
-    def test_normalization_caps_at_one(self):
-        # PGA above the reference must clamp, not blow up
-        capex, _ = self._multipliers(0.0, 5.0, 0.0)
+    def test_normalization_caps_at_one(self, multipliers):
+        # PGA above the reference clamps to 1.
+        capex, _ = multipliers(0.0, 5.0, 0.0)
         assert capex == pytest.approx(1.15)
 
 
@@ -103,9 +107,7 @@ class TestDownloadCache:
             ensure_layers(layers=["nonexistent"], cache_dir=tmp_path)
 
     def test_missing_url_raises_with_hint(self, tmp_path, monkeypatch):
-        # When the in-package default and env var are both empty, the error
-        # message should name the env var and the cache target so the user
-        # knows exactly how to recover.
+        # With no default URL and no env var, the error names the env var to set.
         from otex.data.siting import download as dl
         monkeypatch.setitem(dl.LAYER_SOURCES["wdpa"], "default_url", "")
         monkeypatch.delenv("OTEX_WDPA_URL", raising=False)
@@ -116,7 +118,7 @@ class TestDownloadCache:
         assert "wdpa" in msg
 
     def test_existing_cache_reused(self, tmp_path):
-        # Pre-create the file → ensure_layers should NOT re-download
+        # An existing file is returned without a download.
         target = tmp_path / "ibtracs_all.nc"
         target.write_bytes(b"stub")
         result = ensure_layers(layers=["ibtracs"], cache_dir=tmp_path)
@@ -126,10 +128,8 @@ class TestDownloadCache:
 
 class TestEnrichGracefulDegradation:
     def test_no_layers_available_returns_neutral_columns(self, tmp_path, monkeypatch):
-        # Force every layer URL to be empty so ensure_layers raises and
-        # enrich_sites falls back to neutral defaults. We have to overwrite
-        # in-package defaults, not just env vars, since AIS/PGA/IBTrACS now
-        # ship with hardcoded URLs.
+        # Empty the built-in URLs as well as the env vars, so every layer
+        # fails and enrich_sites falls back to neutral values.
         from otex.data.siting import download as dl
         for layer in dl.LAYER_SOURCES.values():
             monkeypatch.setitem(layer, "default_url", "")
@@ -148,23 +148,17 @@ class TestEnrichGracefulDegradation:
         assert (out["cyclone_freq_per_yr"] == 0.0).all()
 
 
-# ---------------------------------------------------------------------------
-# Raster-sampling regression tests
-# ---------------------------------------------------------------------------
-
-# These exercise the actual sampling routines against tiny synthetic GeoTIFFs.
-# They require rasterio (siting extra). When rasterio is missing the tests
-# skip rather than fail, which keeps the core install green.
-
+# Raster sampling runs on tiny synthetic GeoTIFFs. This module-level
+# importorskip skips every test in the file when rasterio is missing.
 rasterio = pytest.importorskip("rasterio")
 
 
 def _write_geotiff(path, arr, *, dtype, nodata, transform=None, crs="EPSG:4326"):
-    """Write a tiny GeoTIFF for use as a test fixture."""
+    """Write a single-band GeoTIFF."""
     from rasterio.transform import from_origin
 
     if transform is None:
-        # 0.1° pixels, top-left at (0, 1) so x in [0, 0.1*ncols], y in [...]
+        # 0.1 degree pixels with the bottom-left corner at (0, 0).
         transform = from_origin(0.0, float(arr.shape[0]) * 0.1, 0.1, 0.1)
     with rasterio.open(
         path,
@@ -182,15 +176,14 @@ def _write_geotiff(path, arr, *, dtype, nodata, transform=None, crs="EPSG:4326")
 
 
 class TestRasterSamplingBugs:
-    """Regressions for bugs found during the Jamaica smoke test."""
+    """Window sampling of integer, NaN-filled and sentinel-filled rasters."""
 
     def test_int32_raster_does_not_crash(self, tmp_path):
-        """Sampling an int32 raster (vessel density) used to crash on
-        np.ma.filled(arr, NaN) because NaN does not fit in int32."""
+        """An int32 raster (vessel density) samples even though NaN does not fit in int32."""
         from otex.data.siting.enrich import _sample_raster_window
 
         path = tmp_path / "intraster.tif"
-        # 5x5 raster, all positive integers, no nodata
+        # 5x5 positive integers; no pixel holds the nodata value.
         arr = np.arange(25, dtype=np.int32).reshape(5, 5) + 1
         _write_geotiff(path, arr, dtype="int32", nodata=2147483647)
 
@@ -201,9 +194,7 @@ class TestRasterSamplingBugs:
         assert out[0] > 0  # max within window must be positive
 
     def test_float_raster_with_nan_uses_nanmax(self, tmp_path):
-        """Sampling a float raster that mixes valid values with NaN
-        (typical of GEM PGA over the ocean) must NOT propagate NaN through
-        the window-max — np.nanmax should win."""
+        """NaN pixels (GEM PGA over the ocean) do not hide the window maximum."""
         from otex.data.siting.enrich import _sample_raster_window
 
         path = tmp_path / "nanraster.tif"
@@ -223,8 +214,7 @@ class TestRasterSamplingBugs:
         assert out[0] == pytest.approx(0.50)
 
     def test_extreme_sentinel_treated_as_missing(self, tmp_path):
-        """GEM PGA encodes nodata as DBL_MAX (~1.8e308). The sampler must
-        treat values > 1e30 as NaN before computing nanmax."""
+        """Values above 1e30, such as GEM PGA's DBL_MAX nodata, count as missing."""
         from otex.data.siting.enrich import _sample_raster_window
 
         path = tmp_path / "sentinel.tif"
@@ -265,8 +255,7 @@ class TestZipExtraction:
             _extract_zip_member(zip_path, dest)
 
     def test_zip_all_extracts_every_member(self, tmp_path):
-        """WDPA distributions ship as multi-file shapefiles; the zip_all
-        mode must extract all entries into the destination directory."""
+        """zip_all extracts every member, nested ones too (WDPA ships multi-file shapefiles)."""
         from otex.data.siting.download import _extract_zip_all
 
         zip_path = tmp_path / "wdpa.zip"
@@ -284,13 +273,11 @@ class TestZipExtraction:
         assert (dest / "nested" / "b.shp").read_bytes() == b"shp2"
 
     def test_directory_cache_must_be_non_empty(self, tmp_path, monkeypatch):
-        """An empty cached directory should NOT be considered a valid
-        cached layer — that would persist a failed extraction forever."""
+        """An empty cache directory, as a failed extraction leaves, does not count as cached."""
         empty_dir = tmp_path / "wdpa"
         empty_dir.mkdir()
 
-        # Force WDPA URL empty so download cannot rescue us; the test asserts
-        # that ensure_layers refuses to call the empty dir cached.
+        # With no URL to fall back on, ensure_layers must raise.
         monkeypatch.setitem(dl_mod.LAYER_SOURCES["wdpa"], "default_url", "")
         monkeypatch.delenv("OTEX_WDPA_URL", raising=False)
         with pytest.raises(SitingDownloadError):
@@ -298,8 +285,7 @@ class TestZipExtraction:
 
 
 class TestHaversineEdgeCases:
-    """Float rounding can push the haversine intermediate above 1; the
-    arcsin must not produce a warning or NaN for coincident points."""
+    """Coincident points give 0 km even when rounding pushes the haversine term above 1."""
 
     def test_zero_distance_no_nan(self):
         from otex.data.siting.enrich import _haversine_km

@@ -11,7 +11,7 @@ Two responsibilities:
         cyclone_freq_per_yr (float)  - cyclone tracks/yr within 100 km
 
 Geospatial dependencies (geopandas, rasterio, shapely, pyproj, requests) are
-imported lazily — install via the `siting` extra:
+imported lazily; install them with the `siting` extra:
 
     pip install otex[siting]
 """

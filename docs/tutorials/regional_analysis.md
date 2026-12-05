@@ -55,6 +55,9 @@ otex-regional Jamaica --power -50000 --year 2021
 
 # Use different cycle and cost assumptions
 otex-regional Philippines --cycle kalina --cost high_cost
+
+# A plant on the coast instead of a floating one
+otex-regional Jamaica --installation onshore
 ```
 
 ### Python API
@@ -241,7 +244,8 @@ plt.show()
 | p_net_nom | Nominal net power | MW | ✓ | ✓ |
 | AEP | Lifetime-average annual energy | MWh | ✓ | ✓ |
 | CAPEX | Capital expenditure | $M | ✓ | ✓ |
-| LCOE | Levelized cost of energy | ct/kWh | ✓ | ✓ |
+| LCOE | Levelized cost of energy, less the value of the fresh water of the open and hybrid cycles | ct/kWh | ✓ | ✓ |
+| `water_m3_day` | Mean fresh water, open and hybrid cycles only | m³/day | ✓ | ✓ |
 | `LCOE_legacy` | Legacy single-rate CRF LCOE for comparison | ct/kWh | — | ✓ |
 | `AEP_min` | Minimum yearly AEP across the run window | MWh | — | ✓ |
 | `AEP_p50` | Median yearly AEP | MWh | — | ✓ |
@@ -385,7 +389,8 @@ run_regional_analysis(
 
 For a multi-year run the output `OTEC_sites_*.csv` adds inter-annual
 variability columns (`AEP_min`, `AEP_p50`, `AEP_max`, `AEP_std`) and a
-`LCOE_legacy` column for comparison with the single-year formulation.
+`LCOE_legacy` column with the single-rate CRF LCOE (no degradation or
+OPEX escalation) for comparison.
 A second CSV `OTEC_sites_yearly_*.csv` reports per-(site, year) energy.
 
 To run analyses with independent yearly snapshots (the legacy workflow,

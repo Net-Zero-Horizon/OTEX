@@ -14,8 +14,10 @@ European Union Public Licence v. 1.2 (EUPL-1.2):
 
     https://github.com/JKALanger/pyOTEC
 
-The following files in this repository incorporate substantial code
-from pyOTEC:
+The following files in this repository derive from pyOTEC: OTEX has
+rewritten their code, and keeps pyOTEC's plant workflow, its off-design
+operating rule, its cost model (Langer & Blok, 2023) and its processing of
+the CMEMS data:
 
     otex/economics/costs.py
     otex/plant/off_design_analysis.py

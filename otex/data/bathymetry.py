@@ -1,15 +1,11 @@
 # -*- coding: utf-8 -*-
-"""ETOPO 2022 bathymetry loader with on-demand OPeNDAP fetching and caching.
+"""ETOPO 2022 bathymetry, fetched per bbox over OPeNDAP and cached.
 
-OTEX uses ETOPO 2022 v2.0 at 60-arcsecond resolution (~1.85 km) as the
-authoritative bathymetry source for site selection. The full global grid
-is ~250 MB; this module fetches **only the bbox subset needed for the
-current region** via NOAA NCEI's THREDDS OPeNDAP server, then caches the
-subset locally so subsequent calls are instant.
-
-The 0.083° (~9 km) resolution of CMEMS makes finer bathymetry unnecessary
-for site classification, so 60-arcsec is the right tradeoff between
-accuracy and download size.
+Uses the ETOPO 2022 60-arcsecond (~1.85 km) grid from NOAA NCEI's THREDDS
+server. Only the bbox subset is fetched; it is cached as NetCDF under
+``$OTEX_CACHE_DIR/bathymetry`` (default ``~/.otex/cache/bathymetry``).
+With CMEMS cells of 1/12° (~9 km), finer bathymetry would not change the
+site classification.
 """
 
 from __future__ import annotations
@@ -23,16 +19,14 @@ from typing import Optional
 import numpy as np
 import xarray as xr
 
-# Default NOAA NCEI THREDDS endpoint for ETOPO 2022, 60-arcsecond surface
-# elevation. The "surface" variant treats ice sheets as the surface (vs
-# bedrock). For OTEC site classification we only care about ocean depth
-# below sea level, so either variant gives the same answer at our points.
+# ETOPO 2022 60-arcsec surface elevation. The surface and bedrock variants
+# differ only under ice sheets, so either gives the same ocean depths.
 _DEFAULT_OPENDAP_URL = (
     "https://www.ngdc.noaa.gov/thredds/dodsC/global/ETOPO2022/60s/"
     "60s_surface_elev_netcdf/ETOPO_2022_v1_60s_N90W180_surface.nc"
 )
 
-# Override via env var, e.g. for offline mirror or testing.
+# Set OTEX_ETOPO_URL to use a mirror, e.g. offline or in tests.
 ETOPO_URL = os.environ.get("OTEX_ETOPO_URL", _DEFAULT_OPENDAP_URL)
 
 
@@ -69,12 +63,10 @@ class BathymetrySubset:
         return self.elevation['lat'].values
 
     def water_depth_at(self, longitudes, latitudes) -> np.ndarray:
-        """Water depth in metres at the given coordinates.
+        """Elevation in metres at the given points, nearest ETOPO cell.
 
-        Negative values indicate ocean depth below sea level (e.g. -1500
-        means 1500 m below surface). Land returns positive elevation.
-        Uses nearest-neighbour interpolation onto the ETOPO grid; for
-        OTEC-scale grids (CMEMS 0.083°) this is sufficient.
+        Negative below sea level (-1500 means 1500 m deep); land is
+        positive.
         """
         lons = np.asarray(longitudes, dtype=np.float64)
         lats = np.asarray(latitudes, dtype=np.float64)
@@ -97,6 +89,8 @@ def fetch_bathymetry(
 ) -> BathymetrySubset:
     """Fetch (and cache) the ETOPO 2022 bathymetry subset for a bbox.
 
+    Raises ``ValueError`` if ``north <= south``.
+
     Parameters
     ----------
     north, south, east, west : float
@@ -117,7 +111,7 @@ def fetch_bathymetry(
     src_url = url or ETOPO_URL
     remote = xr.open_dataset(src_url, decode_times=False)
     try:
-        # Handle bboxes that cross the antimeridian (east < west).
+        # A bbox crossing the antimeridian has east < west.
         if east >= west:
             sub = remote.sel(
                 lat=slice(south, north),
@@ -133,7 +127,6 @@ def fetch_bathymetry(
     finally:
         remote.close()
 
-    # Persist a thin slice (~1-5 MB per region) so subsequent calls skip
-    # the network round-trip.
+    # About 1-5 MB per region.
     z.to_netcdf(cache_path)
     return BathymetrySubset(elevation=z)

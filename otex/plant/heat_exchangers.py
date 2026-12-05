@@ -31,6 +31,8 @@ fit, with the heat-transfer coefficient following the seawater flow as
 
 import numpy as np
 
+# Exponent of the seawater flow in the heat-transfer coefficient off-design.
+U_FLOW_EXPONENT = 0.65
 # Largest seawater flow the flow solver considers, relative to the design flow.
 _MAX_FLOW_RATIO = 50.0
 # Elements solved at once, to bound the memory of (elements x points) arrays.
@@ -278,7 +280,7 @@ def _duty_chunk(q, T_wf, A, T_sw_in, m_sw, cp, U, side):
     return np.where(A > 0.0, -np.expm1(-z) * Q_max, np.where(A == 0.0, 0.0, np.nan))
 
 
-def flow_for_area(profile, A, Q, T_sw_in, cp, U_nom, m_nom, side, exponent=0.65):
+def flow_for_area(profile, A, Q, T_sw_in, cp, U_nom, m_nom, side, exponent=U_FLOW_EXPONENT):
     """Seawater flow [kg/s] with which an exchanger of area ``A`` transfers ``Q`` [kW, > 0].
 
     The heat-transfer coefficient follows the seawater flow,

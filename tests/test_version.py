@@ -21,11 +21,7 @@ def _pyproject_version():
 
 
 def test_version_matches_installed_metadata():
-    """``otex.__version__`` is whatever the installed distribution says.
-
-    Regression: the string was hardcoded and stayed at 0.3.1 while
-    ``pyproject.toml`` went on to 0.5.3.
-    """
+    """``otex.__version__`` comes from the installed metadata, not a hardcoded string."""
     try:
         installed = metadata.version('otex')
     except metadata.PackageNotFoundError:

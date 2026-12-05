@@ -1,20 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Backwards-compatible loaders for the region and site catalogs.
+"""Loaders for the region and site catalogues.
 
-Since 0.2.0 OTEX no longer ships any large bundled data file:
-
-* The 9.7 MB ``CMEMS_points_with_properties.csv`` is replaced by
-  :func:`otex.data.sites.build_sites` (ETOPO 2022 + Natural Earth,
-  on demand).
-* The bbox-only ``download_ranges_per_region.csv`` is replaced by
-  :func:`otex.data.regions.resolve_region` (Natural Earth admin-0).
-* Annual electricity demand is fetched from a multi-source provider
-  in :mod:`otex.data.demand` (Our World in Data + World Bank).
-
-The two thin wrappers below preserve the legacy entry points for any
-external code that imported them, but reroute through the new
-modules. ``load_regions`` no longer carries a demand column — call
-``otex.data.demand.fetch_demand_TWh(iso_a3)`` when you need it.
+Nothing is bundled: regions come from Natural Earth admin-0
+(:func:`otex.data.regions.resolve_region`), sites are built on demand by
+:func:`otex.data.sites.build_sites`, and electricity demand comes from
+:func:`otex.data.demand.fetch_demand_TWh`.
 """
 
 from __future__ import annotations
@@ -27,7 +17,7 @@ import pandas as pd
 
 
 def get_data_path(filename: str) -> Path:
-    """Resolve a bundled data filename to an absolute path."""
+    """Return the path of ``filename`` inside the ``otex.data`` package."""
     return resources.files("otex.data").joinpath(filename)
 
 
@@ -36,16 +26,15 @@ def load_regions() -> pd.DataFrame:
 
     Columns:
 
-    * ``region`` — display name (Natural Earth ``NAME``).
-    * ``iso_a3`` — ISO 3166-1 alpha-3 code where available.
-    * ``north``, ``south``, ``east``, ``west`` — bounding box of the
-      region's full geometry. Multi-part regions (e.g. Fiji crossing
-      the antimeridian) only show the global bounds here; call
-      :func:`otex.data.regions.resolve_region` for the per-part
-      breakdown that download routines use.
+    * ``region``: display name (Natural Earth ``NAME``).
+    * ``iso_a3``: ISO 3166-1 alpha-3 code where available.
+    * ``north``, ``south``, ``east``, ``west``: bounding box of the
+      region's full geometry. For regions crossing the antimeridian
+      (e.g. Fiji) it spans about -180..180; :func:`otex.data.regions.resolve_region`
+      gives the per-part bboxes that the downloads use.
 
-    Annual electricity demand is no longer included — fetch it on
-    demand via :func:`otex.data.demand.fetch_demand_TWh`.
+    Electricity demand is not included; use
+    :func:`otex.data.demand.fetch_demand_TWh`.
     """
     from .regions import _load_countries
 
@@ -70,12 +59,8 @@ def load_regions() -> pd.DataFrame:
 def load_sites(region: Optional[str] = None, **kwargs) -> pd.DataFrame:
     """Build the OTEC site DataFrame for ``region`` on demand.
 
-    The legacy 0.1.x signature took no arguments and returned the full
-    global site catalogue (~218k rows from a bundled CSV). That CSV is
-    no longer shipped (it was 9.7 MB and went stale quickly), so this
-    function now requires a region argument and forwards extra kwargs
-    to :func:`otex.data.sites.build_sites` (e.g. ``min_depth``,
-    ``max_depth``, ``grid_resolution``).
+    Extra keyword arguments go to :func:`otex.data.sites.build_sites`
+    (e.g. ``min_depth``, ``max_depth``, ``grid_resolution``).
 
     Parameters
     ----------
@@ -86,7 +71,7 @@ def load_sites(region: Optional[str] = None, **kwargs) -> pd.DataFrame:
     Raises
     ------
     ValueError
-        If ``region`` is None — required since 0.2.0.
+        If ``region`` is None.
     """
     if region is None:
         raise ValueError(

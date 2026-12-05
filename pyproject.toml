@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "otex"
-version = "0.6.0"
+version = "0.6.5"
 description = "OTEX - Ocean Thermal Energy eXchange: OTEC plant design, simulation, and analysis"
 readme = "README.md"
 license = {text = "MPL-2.0"}
@@ -68,7 +68,7 @@ dependencies = [
 [project.optional-dependencies]
 coolprop = ["CoolProp>=6.4"]
 uncertainty = [
-    "SALib>=1.4.0",
+    "SALib>=1.4.6",
 ]
 siting = [
     "geopandas>=0.12",
@@ -91,7 +91,7 @@ docs = [
 ]
 all = [
     "CoolProp>=6.4",
-    "SALib>=1.4.0",
+    "SALib>=1.4.6",
     "geopandas>=0.12",
     "rasterio>=1.3",
     "shapely>=2.0",

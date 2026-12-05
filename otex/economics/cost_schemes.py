@@ -2,7 +2,11 @@
 """
 Cost scheme definitions for OTEX.
 
-Provides the CostScheme dataclass and built-in schemes (LOW_COST, HIGH_COST).
+Provides the CostScheme dataclass and built-in schemes (LOW_COST, HIGH_COST):
+the low- and high-cost cases of Langer & Blok (2023), The global
+techno-economic potential of floating, closed-cycle ocean thermal energy
+conversion, J. Ocean Eng. Mar. Energy, doi:10.1007/s40722-023-00301-1.
+
 Users can define custom schemes or derive them from built-in ones:
 
     from otex.economics import CostScheme, LOW_COST
@@ -74,7 +78,48 @@ class CostScheme:
         Annual OPEX as a fraction of total CAPEX [-].
     pipe_density : float
         Pipe material density [kg/m³]. Used to determine pipe mass.
-        Default 995 kg/m³ corresponds to HDPE; 1016 kg/m³ to FRP sandwich.
+        Default 960 kg/m³ corresponds to HDPE; 1016 kg/m³ to FRP sandwich.
+    steam_turbine_unit_cost : float
+        Open-cycle steam turbine-generator [$ per unit] that passes
+        ``steam_turbine_unit_flow`` [m³/s] of exhaust steam.
+    steam_turbine_unit_flow : float
+        Exhaust steam flow of one such unit [m³/s].
+    flash_evaporator_coeff : float
+        Flash evaporator of the open and hybrid cycles [$ per kg/s of warm
+        seawater].
+    onshore_structure_fraction, onshore_deploy_fraction : float
+        Structure and deployment of an onshore plant as fractions of the
+        offshore ones [-].
+    grid_coeff, grid_ref_power, grid_exp : float
+        Onshore substation and grid line [$/kW of net power], scaled as the
+        other components.
+    intake_cw_coeff, intake_ww_coeff : float
+        Onshore intake works of the cold and warm water [$] at the flows
+        ``intake_cw_ref_flow`` and ``intake_ww_ref_flow`` [m³/s].
+    intake_exp : float
+        Scaling exponent of the intake works with the seawater flow [-].
+
+    The steam turbine and the flash evaporator are those of the 1.8 MW-gross
+    open-cycle plant of Vega (2023, OTEC Economics: An Update, Appendix 6,
+    sections 4-5 and 9), from USD 2022 to 2021 with the US CPI (x 0.926):
+    a turbine-generator of 5.9 M USD whose 26.08 kg/s of steam leave at
+    1.29 kPa and 98 % quality, and a 1.7 M USD evaporator for 6156 kg/s of
+    warm water. It is the only recent estimate, so both built-in schemes
+    use it.
+
+    The onshore terms are common to both schemes. Without mooring or export
+    cable the installation of Vega & Martin (2024, Table 3) is 0.61-0.67 of
+    the offshore one. A building on land replaces the platform: civil works
+    were 4 % of the Kumejima 100 kW plant (2011). The grid connection is the
+    substation and line of a 50 MW binary geothermal plant, 170.6 USD 2023/kW,
+    against 40.4 for a 650 MW coal plant (EIA / Sargent & Lundy 2024, cases
+    11 and 1). The intake works are those itemised for Kumejima (Kumejima
+    deep ocean water report 2011, Tables 7-3 and 7-4: reef crossing, pipe
+    protection, pump pit and land piping for 2.70 m³/s of cold water; pit
+    and land piping for 3.375 m³/s of warm water), with their indirect costs
+    (x 1.31), from JPY 2011 at 79.7 JPY/USD and the US CPI (x 1.205). The
+    same report's cost of the whole intake for two pipes of 1.0 to 1.4 m
+    (Fig. 5-9) grows as the flow to the power 0.24.
     """
 
     # Turbine [$/kW]
@@ -113,12 +158,28 @@ class CostScheme:
     opex_fraction: float = 0.03
 
     # Pipe material density [kg/m³]
-    pipe_density: float = 995.0  # HDPE by default
+    pipe_density: float = 960.0  # HDPE by default
 
+    # Open-cycle steam turbine-generator [$ per unit] and its exhaust flow [m³/s]
+    steam_turbine_unit_cost: float = 5.46e6
+    steam_turbine_unit_flow: float = 2596.0
 
-# ---------------------------------------------------------------------------
-# Built-in schemes
-# ---------------------------------------------------------------------------
+    # Flash evaporator [$ per kg/s of warm seawater]
+    flash_evaporator_coeff: float = 256.0
+
+    # Onshore plants: structure and deployment as fractions of the offshore
+    # ones, grid connection [$/kW net] and intake works [$ at m³/s]
+    onshore_structure_fraction: float = 0.1
+    onshore_deploy_fraction: float = 0.6
+    grid_coeff: float = 152.0
+    grid_ref_power: float = 50000.0
+    grid_exp: float = 0.56
+    intake_cw_coeff: float = 42.3e6
+    intake_cw_ref_flow: float = 2.70
+    intake_ww_coeff: float = 15.1e6
+    intake_ww_ref_flow: float = 3.375
+    intake_exp: float = 0.24
+
 
 LOW_COST = CostScheme(
     turbine_coeff=328.0,
@@ -140,7 +201,7 @@ LOW_COST = CostScheme(
     controls_exp=0.70,
     capex_extra_fraction=0.05,
     opex_fraction=0.03,
-    pipe_density=995.0,   # HDPE
+    pipe_density=960.0,   # HDPE
 )
 
 HIGH_COST = CostScheme(

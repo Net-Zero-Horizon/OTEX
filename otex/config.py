@@ -1,17 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-OTEX Configuration Module
-Centralized configuration management using dataclasses.
-
-All configurable parameters for OTEC plant design, simulation, and analysis
-are defined here with sensible defaults.
+OTEX configuration: every parameter of plant design, simulation and
+analysis, grouped in dataclasses with their defaults.
 """
 
 import calendar
 import warnings
 from dataclasses import dataclass, field, asdict
 from typing import Optional, Literal, Tuple, Dict, Any, Union, List
-import numpy as np
 
 from .economics.cost_schemes import CostScheme
 from .economics.degradation import DegradationConfig, OpexEscalationConfig
@@ -31,17 +27,16 @@ def hours_in_span(year_start: int, year_end: int) -> int:
 class PhysicalProperties:
     """Physical properties of fluids and materials."""
 
-    # Working fluid (NH3)
-    rho_NH3: float = 625.0              # kg/m³ - Liquid ammonia density
-
     # Seawater
     rho_WW: float = 1024.0              # kg/m³ - Warm seawater density
     rho_CW: float = 1027.0              # kg/m³ - Cold seawater density
     cp_water: float = 4.0               # kJ/kg·K - Seawater specific heat
 
     # Pipe materials
-    roughness_pipe: float = 0.03        # mm - Pipe roughness
-    rho_pipe_hdpe: float = 995.0        # kg/m³ - HDPE pipe density
+    roughness_pipe: float = 1.5e-6      # m - Pipe roughness, PE pipe (PPI Handbook of Polyethylene Pipe)
+    # Black PE100 / PE4710 pipe: base resin of ASTM D3350 density cell 4
+    # (0.948-0.955 g/cm³) with about 2 % carbon black.
+    rho_pipe_hdpe: float = 960.0        # kg/m³ - HDPE pipe density
     rho_pipe_frp: float = 1016.0        # kg/m³ - FRP sandwich pipe density
 
 
@@ -52,13 +47,19 @@ class HeatTransfer:
     # Overall heat transfer coefficients
     U_evap: float = 4.5                 # kW/m²K - Evaporator
     U_cond: float = 3.5                 # kW/m²K - Condenser
+    # Steam surface condenser of the open and hybrid cycles: 1.44 kW/m²K for
+    # Toshiba's tube-and-shell design, 2.2 for the compact-channel unit
+    # tested at NELHA (Vega 2023, App. 6 section 6).
+    U_steam_cond: float = 2.0
 
     # Pinch point temperature differences
     T_pinch_evap: float = 1.0           # °C - Evaporator pinch point
     T_pinch_cond: float = 1.0           # °C - Condenser pinch point
 
-    # Heat exchanger pressure drop
-    K_L: float = 100.0                  # Pressure drop coefficient (dimensionless)
+    # Seawater-side loss of each heat exchanger in dynamic pressures at
+    # hx_velocity: 14-17 kPa at 1 m/s in Makai's thin-foil plate units
+    # (HNEI 2018-20), which reach the U above.
+    K_L: float = 30.0
 
 
 @dataclass
@@ -69,21 +70,16 @@ class TemperatureDeltas:
     The ranges bracket the optimum at OTEC conditions (warm water
     24-30 °C, cold water 4-8 °C, 20-100 km from shore): 3-5.5 K for the
     warm water and 3.5-8.5 K for the cold water, the larger values for
-    the mixture cycles, whose glide follows a larger drop. The old upper
-    bound of 5 K cut off the cold-water optimum, by up to 1.5 % of LCOE
-    for closed Rankine and 4.6 % for Kalina and Uehara.
+    the mixture cycles, whose glide follows a larger drop.
     """
 
-    # Warm water temperature drop range
     dT_WW_min: float = 2.0              # °C - Minimum ΔT warm water
     dT_WW_max: float = 8.0              # °C - Maximum ΔT warm water
 
-    # Cold water temperature rise range
     dT_CW_min: float = 2.0              # °C - Minimum ΔT cold water
     dT_CW_max: float = 10.0             # °C - Maximum ΔT cold water
 
-    # Resolution of the search
-    interval: float = 0.5               # °C
+    interval: float = 0.5               # °C - Resolution of the search
 
 
 @dataclass
@@ -103,21 +99,10 @@ class Efficiencies:
     sw_pump_hydraulic: float = 0.80     # Hydraulic efficiency
     sw_pump_electrical: float = 0.95    # Electrical efficiency
 
-    # Transmission. 1.0 = net power at the plant terminals (no export
-    # loss). Regional pipelines overwrite ``inputs['eff_trans']`` per site
-    # from the distance to shore; standalone callers who want delivered
-    # power must set it BEFORE calling ``otec_sizing``, which bakes it
-    # into ``p_net_nom``. The old 0.0 placeholder zeroed the net power of
-    # any plant sized without that step.
+    # Transmission. 1.0 = net power at the plant terminals. Regional runs set
+    # inputs['eff_trans'] per site from the distance to shore; set it before
+    # otec_sizing, which applies it to p_net_nom.
     transmission: float = 1.0
-
-    # Rankine Hybrid (Open-Closed): design-time power uplift attributed to
-    # the secondary flash-steam turbine. Applied only when the cycle is
-    # ``rankine_hybrid`` (see ``plant.sizing.otec_sizing`` and
-    # ``plant.utils.enthalpies_entropies``). 0.10 is the midpoint of the
-    # 8-15 % range documented in ``RankineHybridCycle`` — configurable so
-    # sensitivity studies can sweep it.
-    hybrid_secondary_boost: float = 0.10
 
 
 @dataclass
@@ -137,9 +122,9 @@ class SeawaterPipes:
     # Pipe design parameters
     SDR_ratio: float = 16.0             # Standard Dimension Ratio (D/t)
     max_diameter: float = 8.0           # m - Maximum pipe inner diameter
-    max_pressure_drop: float = 100.0    # kPa - Maximum allowed pressure drop
-    nominal_velocity: float = 2.1       # m/s - Design flow velocity
-    hx_velocity: float = 1.05           # m/s - Heat exchanger flow velocity
+    max_pressure_drop: float = 100.0    # kPa - Maximum pressure drop of pipes and heat exchanger
+    nominal_velocity: float = 2.0       # m/s - Highest design flow velocity in the pipes
+    hx_velocity: float = 1.0            # m/s - Seawater velocity in the heat exchangers at design
 
     @property
     def ww_total_length(self) -> float:
@@ -169,28 +154,32 @@ class DepthLimits:
 class Economics:
     """Economic parameters for LCOE calculation."""
 
-    lifetime_years: int = 30            # Plant lifetime
-    discount_rate: float = 0.10         # Discount rate (10%)
-    availability: float = 0.914         # Capacity factor (8000/8760 hours)
+    lifetime_years: int = 30            # years
+    discount_rate: float = 0.10
+    availability: float = 0.914         # Availability factor (about 8000 of 8760 h)
 
-    # Cost level affects pipe material and component costs.
-    # Accepts built-in scheme names ('low_cost', 'high_cost') or a CostScheme object.
+    # Component costs and pipe material: 'low_cost', 'high_cost' or a CostScheme.
     cost_level: Union[Literal['low_cost', 'high_cost'], CostScheme] = 'low_cost'
 
-    # Transmission
-    threshold_AC_DC: float = 50.0       # km - Distance threshold for DC vs AC
+    threshold_AC_DC: float = 50.0       # km - Export cable is AC up to here, DC beyond
 
-    # Multi-year NPV controls (added in 0.2.0). Default ``constant`` /
-    # ``flat`` reproduce the legacy single-rate behaviour.
+    # Value of the fresh water of the open and hybrid cycles [USD/m³],
+    # credited in the LCOE: the rate of the largest reverse-osmosis plants;
+    # 1.5 for plants of 2000-6000 m³/day (Vega 2023, App. 6 section 9).
+    water_price: float = 0.5
+
+    # NPV LCOE: power degradation (default 0.5 %/yr) and OPEX escalation
+    # (default flat).
     degradation: DegradationConfig = field(default_factory=DegradationConfig)
     opex_escalation: OpexEscalationConfig = field(default_factory=OpexEscalationConfig)
 
     @property
     def crf(self) -> float:
-        """Capital Recovery Factor (legacy single-rate annualisation).
+        """Capital recovery factor.
 
-        Retained for backward compatibility. The 0.2.0 NPV LCOE bypasses
-        ``crf`` and discounts annual cashflows directly.
+        Annualises CAPEX in the design-point LCOE of ``capex_opex_lcoe``;
+        :func:`otex.economics.costs.lcoe_npv` discounts yearly cashflows
+        instead.
         """
         r = self.discount_rate
         n = self.lifetime_years
@@ -218,14 +207,9 @@ class CycleConfig:
     ] = 'ammonia'
 
     use_coolprop: bool = True           # Use CoolProp for fluid properties
-    # NH3 mass fraction of the basic solution for Kalina/Uehara. With the
-    # default split ratio (0.70) it comes within 1.5 % of the lowest LCOE
-    # over composition and split ratio at warm water of 22-30 degC (see
-    # KalinaCycle). Leaner solutions leave little pressure
-    # drop for the turbine at OTEC temperatures: the default 50 MW plant
-    # nets 30 MW at 0.95, 17 MW at 0.90, and has no design at 0.80 or 0.70
-    # (the separator cannot boil off 70 % of the solution below the warm
-    # seawater temperature).
+    # NH3 mass fraction of the basic solution (Kalina, Uehara); within 1.5 % of
+    # the lowest LCOE at the default split ratio 0.70 (see KalinaCycle). Leaner
+    # solutions leave the turbine little pressure drop at OTEC temperatures.
     ammonia_concentration: float = 0.95
 
 
@@ -242,17 +226,14 @@ class PlantConfig:
 class DataConfig:
     """Data source configuration.
 
-    Multi-year simulations are configured via ``year_start`` and ``year_end``
-    (inclusive). The legacy ``year`` parameter is still accepted and is
-    equivalent to ``year_start = year_end = year``.
+    Simulated years run from ``year_start`` to ``year_end`` (inclusive,
+    default 2020). The deprecated ``year`` sets both.
     """
 
     source: Literal['CMEMS', 'HYCOM'] = 'CMEMS'
-    # pandas >= 2.2 deprecated 'H' in favour of 'h'; use the new spelling.
+    # Lowercase 'h': pandas >= 2.2 deprecates 'H'.
     time_resolution: str = '24h'
 
-    # Year range. If only `year` is given, year_start = year_end = year.
-    # If neither is given, defaults to 2020.
     year: Optional[int] = None
     year_start: Optional[int] = None
     year_end: Optional[int] = None
@@ -268,7 +249,7 @@ class DataConfig:
     hycom_time_origin: str = '2000-01-01 00:00:00'
 
     def __post_init__(self):
-        """Resolve year/year_start/year_end and auto-compute date range."""
+        """Resolve year/year_start/year_end and fill in the date range."""
         if self.year is not None:
             warnings.warn(
                 "DataConfig.year is deprecated since 0.2.0 and will be removed "
@@ -291,7 +272,7 @@ class DataConfig:
                 f"year_end ({self.year_end}) must be >= year_start ({self.year_start})"
             )
 
-        # Keep `year` populated for legacy consumers; equals year_start.
+        # Kept for code that still reads `year`.
         self.year = self.year_start
 
         if self.date_start is None:
@@ -326,7 +307,6 @@ class DataConfig:
 class SitingConfig:
     """Site-screening configuration: protected areas, shipping lanes, hazards."""
 
-    # Master switches
     enable_mpa_filter: bool = False        # Exclude WDPA IUCN I-IV
     enable_ais_filter: bool = False        # Exclude high-traffic shipping lanes
     enable_hazard_costs: bool = False      # Apply seismic + cyclone cost multipliers
@@ -339,28 +319,27 @@ class SitingConfig:
     ais_exclusion_pct: float = 95.0
 
     # Multiplier weights. Final factor: 1 + w * normalized_value, value in [0, 1]
-    w_ais: float = 0.20            # Applied to BOTH CAPEX and OPEX
-    w_seismic: float = 0.15        # Applied to CAPEX only
-    w_cyclone: float = 0.25        # Applied to OPEX only
+    w_ais: float = 0.20            # CAPEX and OPEX
+    w_seismic: float = 0.15        # CAPEX only
+    w_cyclone: float = 0.25        # OPEX only
 
     # Normalization references (values >= ref clamp to 1.0)
     pga_ref_g: float = 0.4                 # PGA at 475-yr return period [g]
     cyclone_ref_per_yr: float = 0.5        # cyclone tracks/yr in 100km radius
 
-    # Cache & refresh
     cache_dir: Optional[str] = None        # Defaults to ~/.otex/siting_cache
     refresh: bool = False                  # If True, re-download even if cached
 
 
 @dataclass
 class ClimateConfig:
-    """CMIP6 climate-scenario configuration (added in 0.3.0).
+    """CMIP6 climate-scenario configuration.
 
     When ``scenario != 'historical'`` and ``target_year`` is set, OTEX
     pulls thetao deltas from the CMIP6 ensemble (see
-    :mod:`otex.data.climate`) and adds them to the CMEMS time series
-    before the off-design analysis runs. ``historical`` is the
-    explicit no-op default — behaviour is identical to 0.2.0.
+    :mod:`otex.data.climate`) and adds them to the warm- and cold-water
+    time series and design temperatures before the off-design analysis.
+    ``historical`` (the default) applies no delta.
     """
 
     scenario: Literal['historical', 'ssp126', 'ssp245', 'ssp370', 'ssp585'] = 'historical'
@@ -389,16 +368,13 @@ class ClimateConfig:
 @dataclass
 class OTEXConfig:
     """
-    Complete OTEX configuration.
-
-    This is the main configuration class that aggregates all parameter groups.
-    Use get_default_config() to create an instance with default values.
+    Complete OTEX configuration, one field per parameter group.
 
     Example:
         >>> config = OTEXConfig()
         >>> config.cycle.cycle_type = 'kalina'
         >>> config.economics.discount_rate = 0.08
-        >>> inputs = config.to_legacy_dict()  # For compatibility with existing code
+        >>> inputs = config.to_legacy_dict()  # runtime inputs dict
     """
 
     physical: PhysicalProperties = field(default_factory=PhysicalProperties)
@@ -421,7 +397,7 @@ class OTEXConfig:
     def _create_working_fluid(self):
         """Create working fluid instance based on cycle configuration."""
         from otex.core.fluids import get_working_fluid
-        # Open cycles and mixture-based cycles (kalina, uehara) don't use external working fluids
+        # The open and the mixture cycles carry their own working fluid.
         if self.cycle.cycle_type in ('rankine_open', 'kalina', 'uehara'):
             return None
         return get_working_fluid(self.cycle.fluid_type, self.cycle.use_coolprop)
@@ -437,12 +413,11 @@ class OTEXConfig:
 
     def to_legacy_dict(self) -> Dict[str, Any]:
         """
-        Convert to legacy dictionary format for compatibility with existing code.
+        Flat runtime inputs dict read by the plant and economics functions.
 
-        Returns a dictionary matching the structure returned by the old
-        parameters_and_constants() function.
+        :func:`parameters_and_constants` returns the same dict.
         """
-        # Pipe material based on cost level
+        # Pipe material follows the cost level.
         if isinstance(self.economics.cost_level, CostScheme):
             rho_pipe = self.economics.cost_level.pipe_density
         elif self.economics.cost_level == 'low_cost':
@@ -450,28 +425,19 @@ class OTEXConfig:
         else:
             rho_pipe = self.physical.rho_pipe_frp
 
-        # Build legacy format
         legacy = {
             # Physical properties
-            'rho_NH3': self.physical.rho_NH3,
             'rho_WW': self.physical.rho_WW,
             'rho_CW': self.physical.rho_CW,
             'cp_water': self.physical.cp_water,
-            'fluid_properties': [
-                self.physical.rho_NH3,
-                self.physical.rho_WW,
-                self.physical.rho_CW,
-                self.physical.cp_water
-            ],
             'roughness_pipe': self.physical.roughness_pipe,
             'rho_pipe': rho_pipe,
-            'pipe_material': [rho_pipe, self.physical.roughness_pipe],
 
             # Depth limits
             'min_depth': -self.depth_limits.min_depth,
             'max_depth': -self.depth_limits.max_depth,
 
-            # Temperatures
+            # Temperatures; drop ranges and steps in tenths of a kelvin
             'T_pinch_WW': self.heat_transfer.T_pinch_evap,
             'T_pinch_CW': self.heat_transfer.T_pinch_cond,
             'del_T_WW_min': int(self.temperature_deltas.dT_WW_min * 10),
@@ -488,23 +454,11 @@ class OTEXConfig:
                 int(self.temperature_deltas.interval * 10),
                 int(self.temperature_deltas.interval * 10),
             ],
-            'temperatures': [
-                self.heat_transfer.T_pinch_evap,
-                self.heat_transfer.T_pinch_cond,
-                [
-                    int(self.temperature_deltas.dT_WW_min * 10),
-                    int(self.temperature_deltas.dT_CW_min * 10),
-                    int(self.temperature_deltas.dT_WW_max * 10),
-                    int(self.temperature_deltas.dT_CW_max * 10),
-                    int(self.temperature_deltas.interval * 10),
-                    int(self.temperature_deltas.interval * 10),
-                ]
-            ],
 
             # Heat transfer
             'U_evap': self.heat_transfer.U_evap,
             'U_cond': self.heat_transfer.U_cond,
-            'U': [self.heat_transfer.U_evap, self.heat_transfer.U_cond],
+            'U_steam_cond': self.heat_transfer.U_steam_cond,
             'K_L': self.heat_transfer.K_L,
 
             # Pipes
@@ -517,20 +471,8 @@ class OTEXConfig:
             'SDR_ratio': self.pipes.SDR_ratio,
             'u_pipes': self.pipes.nominal_velocity,
             'u_HX': self.pipes.hx_velocity,
-            'pressure_drop_nom': self.pipes.max_pressure_drop,
             'max_d': self.pipes.max_diameter,
             'max_p': self.pipes.max_pressure_drop,
-            'pipe_properties': [
-                self.pipes.ww_total_length,
-                self.pipes.cw_total_length,
-                self.pipes.SDR_ratio,
-                self.heat_transfer.K_L,
-                self.pipes.nominal_velocity,
-                self.pipes.hx_velocity,
-                self.pipes.max_pressure_drop,
-                self.pipes.max_diameter,
-                self.pipes.max_pressure_drop,
-            ],
 
             # Efficiencies
             'eff_isen_turb': self.efficiencies.turbine_isentropic,
@@ -539,27 +481,8 @@ class OTEXConfig:
             'eff_turb_el': self.efficiencies.turbine_electrical,
             'eff_turb_mech': self.efficiencies.turbine_mechanical,
             'eff_trans': self.efficiencies.transmission,
-            'hybrid_secondary_boost': self.efficiencies.hybrid_secondary_boost,
-            # Seawater-pump efficiency under two names, the terse
-            # (``eff_hyd``/``eff_el``) and the descriptive
-            # (``eff_sw_pump_*``). A caller who changes one must change
-            # both: sizing and operation read them through
-            # :func:`plant.utils.seawater_pump_efficiency`, which raises
-            # ``ValueError`` if they differ.
-            'eff_hyd': self.efficiencies.sw_pump_hydraulic,
-            'eff_el': self.efficiencies.sw_pump_electrical,
             'eff_sw_pump_hyd': self.efficiencies.sw_pump_hydraulic,
             'eff_sw_pump_el': self.efficiencies.sw_pump_electrical,
-            'efficiencies': [
-                self.efficiencies.turbine_isentropic,
-                self.efficiencies.pump_isentropic,
-                self.efficiencies.pump_mechanical,
-                self.efficiencies.turbine_electrical,
-                self.efficiencies.turbine_mechanical,
-                self.efficiencies.transmission,
-                self.efficiencies.sw_pump_hydraulic,
-                self.efficiencies.sw_pump_electrical,
-            ],
 
             # Economics
             'lifetime': self.economics.lifetime_years,
@@ -567,17 +490,10 @@ class OTEXConfig:
             'crf': self.economics.crf,
             'availability_factor': self.economics.availability,
             'threshold_AC_DC': self.economics.threshold_AC_DC,
+            'water_price': self.economics.water_price,
             'cost_level': self.economics.cost_level,
-            'economic_inputs': [
-                self.economics.lifetime_years,
-                self.economics.crf,
-                self.economics.discount_rate,
-                self.economics.availability,
-            ],
 
-            # Multi-year NPV controls (0.2.0+). The full configs are passed
-            # through so that economics functions can call into degradation
-            # and OPEX escalation models without re-importing config.
+            # Degradation and OPEX escalation models of lcoe_npv
             'degradation_config': self.economics.degradation,
             'opex_escalation_config': self.economics.opex_escalation,
 
@@ -609,7 +525,7 @@ class OTEXConfig:
                            else self.data.hycom_time_origin),
 
             # Date range
-            'year': self.data.year_start,            # legacy alias
+            'year': self.data.year_start,            # deprecated alias
             'year_start': self.data.year_start,
             'year_end': self.data.year_end,
             'years': self.data.years,
@@ -634,8 +550,7 @@ class OTEXConfig:
             'siting_cache_dir': self.siting.cache_dir,
             'siting_refresh': self.siting.refresh,
 
-            # Climate scenario (0.3.0+). When `climate_enabled=False` the
-            # downstream pipeline behaves identically to 0.2.0 (no delta).
+            # Climate scenario; no temperature delta unless climate_enabled
             'climate_config': self.climate,
             'climate_enabled': self.climate.enabled,
             'climate_label': self.climate.label,
@@ -649,16 +564,15 @@ class OTEXConfig:
 
 def get_default_config(**kwargs) -> OTEXConfig:
     """
-    Create an OTEXConfig with default values, optionally overriding specific parameters.
+    OTEXConfig with default values, with optional overrides.
 
     Args:
-        **kwargs: Override specific top-level config sections or individual parameters.
-                  Examples:
-                  - cycle=CycleConfig(cycle_type='kalina')
-                  - gross_power=-50000 (convenience alias)
+        **kwargs: Whole sections (e.g. ``cycle=CycleConfig(cycle_type='kalina')``)
+            or the shortcuts ``gross_power``, ``cycle_type``, ``fluid_type``,
+            ``cost_level``, ``year``, ``year_start`` and ``year_end``.
 
-    Returns:
-        OTEXConfig instance
+    Raises:
+        TypeError: for any other key.
 
     Example:
         >>> config = get_default_config()
@@ -666,7 +580,6 @@ def get_default_config(**kwargs) -> OTEXConfig:
     """
     config = OTEXConfig()
 
-    # Handle convenience aliases
     if 'gross_power' in kwargs:
         config.plant.gross_power = kwargs.pop('gross_power')
     if 'cycle_type' in kwargs:
@@ -675,7 +588,6 @@ def get_default_config(**kwargs) -> OTEXConfig:
         config.cycle.fluid_type = kwargs.pop('fluid_type')
     if 'cost_level' in kwargs:
         config.economics.cost_level = kwargs.pop('cost_level')
-    # Year handling: support legacy `year` and new `year_start`/`year_end`.
     year_kw = kwargs.pop('year', None)
     year_start_kw = kwargs.pop('year_start', None)
     year_end_kw = kwargs.pop('year_end', None)
@@ -692,15 +604,14 @@ def get_default_config(**kwargs) -> OTEXConfig:
             hycom_time_origin=config.data.hycom_time_origin,
         )
 
-    # Handle section overrides
     for key, value in kwargs.items():
-        if hasattr(config, key):
-            setattr(config, key, value)
+        if not hasattr(config, key):
+            raise TypeError(f"get_default_config() got an unexpected keyword argument {key!r}")
+        setattr(config, key, value)
 
     return config
 
 
-# Legacy compatibility function
 def parameters_and_constants(
     p_gross: float = -100000,
     cost_level: Union[str, CostScheme] = 'low_cost',
@@ -718,26 +629,27 @@ def parameters_and_constants(
     climate_models: Optional[Tuple[str, ...]] = None,
 ) -> Dict[str, Any]:
     """
-    Legacy compatibility function.
+    Runtime inputs dict for these options, with defaults for everything else.
 
-    Creates an OTEXConfig and returns the legacy dictionary format.
-    New code should use OTEXConfig directly.
+    Builds an OTEXConfig and returns :meth:`OTEXConfig.to_legacy_dict`;
+    build the OTEXConfig yourself to change other parameters.
 
     Args:
-        p_gross: Gross power output in kW (negative = power output)
+        p_gross: Gross power [kW], negative (power output)
         cost_level: 'low_cost', 'high_cost', or a CostScheme object
         data: Data source ('CMEMS' or 'HYCOM')
-        fluid_type: Working fluid type
-        cycle_type: Thermodynamic cycle type
-        use_coolprop: Whether to use CoolProp for fluid properties
-        optimize_depth: Whether to optimize cold water intake depth
+        fluid_type: 'ammonia', 'r134a', 'r245fa', 'propane' or 'isobutane'
+        cycle_type: 'rankine_closed', 'rankine_open', 'rankine_hybrid',
+            'kalina' or 'uehara'
+        use_coolprop: Take fluid properties from CoolProp when available
+        optimize_depth: Optimize the cold-water intake depth
+        installation_type: 'offshore' or 'onshore'
         year: Single year for analysis (deprecated; use year_start/year_end).
         year_start: First simulated calendar year (inclusive).
         year_end: Last simulated calendar year (inclusive).
             If neither year nor year_start is provided, defaults to 2020.
-
-    Returns:
-        Dictionary with all configuration parameters
+        climate_scenario, climate_year, climate_models: see
+            :class:`ClimateConfig` (``climate_year`` is its ``target_year``).
     """
     if year is None and year_start is None:
         year_start = 2020

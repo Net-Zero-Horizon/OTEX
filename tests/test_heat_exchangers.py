@@ -42,14 +42,12 @@ class TestArea:
         assert fine == pytest.approx(coarse, rel=1e-9)
 
     def test_glide_needs_less_area_than_its_hot_end(self):
-        """A mixture boiling from 22 to 25.5 degC, against the isothermal
-        evaporator at its separator temperature: every point of the glide
-        is colder, so the glide needs less area for the same duty."""
+        """A 22 to 25.5 degC glide needs less area than isothermal boiling at 25.5 degC."""
         q = np.linspace(0.0, 1.0, 9)
         glide = area(q, 22.0 + 3.5 * q, 1000.0, 28.0, 3.0, U, 'evap')
         hot_end = area(np.array([0.0, 1.0]), np.array([25.5, 25.5]), 1000.0, 28.0, 3.0, U, 'evap')
         assert np.isinf(hot_end) or glide < hot_end
-        # ... and an isothermal fluid cannot boil at 25.5 degC with water leaving at 25.
+        # An isothermal fluid cannot boil at 25.5 degC with water leaving at 25.
         assert np.isinf(hot_end)
         assert np.isfinite(glide)
 
@@ -59,8 +57,7 @@ class TestArea:
         assert np.isinf(area(q, np.array([25.0, 26.0, 27.0]), 1.0, 28.0, 3.0, U, 'evap'))
 
     def test_repeated_points_are_skipped(self):
-        """A liquid inlet past the bubble point repeats the first point of
-        the profile; the repeated point carries no duty."""
+        """Repeated profile points, as from a liquid inlet past the bubble point, carry no duty."""
         reference = area(np.array([0.0, 0.5, 1.0]), np.array([20.0, 22.0, 24.0]), 500.0, 28.0,
                          3.0, U, 'evap')
         repeated = area(np.array([0.0, 0.0, 0.0, 0.5, 1.0]),
@@ -110,9 +107,7 @@ class TestOffDesignSolvers:
 
     @pytest.mark.parametrize('side,T_in', [('evap', 28.0), ('cond', 5.0)])
     def test_flow_is_the_inverse_of_the_area(self, side, T_in):
-        """The seawater flow that transfers Q through area A, with U
-        following the flow as (m / m_nom) ** 0.65; at the design duty it
-        is the design flow."""
+        """The flow inverts area(), with U scaling as (m / m_nom) ** 0.65."""
         q = np.linspace(0.0, 1.0, 9)
         T = (22.0 + 2.5 * q) if side == 'evap' else (8.0 + 2.5 * q)
         m_nom, dT_nom, Q_nom = 100.0, 3.0, 1200.0
@@ -129,8 +124,7 @@ class TestOffDesignSolvers:
 
     @pytest.mark.parametrize('side,T_in,T_wf', [('evap', 28.0, 23.0), ('cond', 5.0, 10.0)])
     def test_isothermal_shortcut_matches_the_profile_solvers(self, side, T_in, T_wf):
-        """Pure fluids take closed forms; the general solvers on the same
-        two-point profile give the same duty and flow."""
+        """The closed forms for pure fluids match the general solvers in duty and flow."""
         T = np.array([T_wf, T_wf - 0.5 if side == 'evap' else T_wf + 0.5, T_wf])
         fast = Profile.isothermal(T)
         general = Profile(fast.q, fast.T)

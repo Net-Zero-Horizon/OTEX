@@ -1,29 +1,20 @@
 # -*- coding: utf-8 -*-
-"""
-OTEX HYCOM Data Module
+"""HYCOM ocean temperature download over OPeNDAP (no authentication).
 
-Download ocean temperature data from the HYCOM (Hybrid Coordinate Ocean
-Model) via OPeNDAP.  No authentication is required.
-
-Two experiments are available:
+Two experiments are used:
   - GLBv0.08/expt_53.X  (reanalysis, 1994-2015)
-  - GLBy0.08/expt_93.0  (analysis,   Dec 2018 - Sep 2024)
+  - GLBy0.08/expt_93.0  (analysis, Dec 2018 - Sep 2024; OTEX uses 2019-2024)
 
-The download function produces NetCDF files with CMEMS-compatible variable
-names so that ``data_processing()`` in ``cmems.py`` can read them without
-changes.
+Files are written with CMEMS variable and dimension names so that
+:func:`otex.data.cmems.data_processing` reads them unchanged.
 """
 
-import logging
 import os
 from time import time as _time
 
 import numpy as np
 
-logger = logging.getLogger(__name__)
-
-# ── HYCOM standard depth levels (40 layers) ──────────────────────────
-
+# HYCOM standard depth levels (40 layers), in metres.
 HYCOM_DEPTHS = [
     0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0,
     30.0, 35.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0,
@@ -31,8 +22,6 @@ HYCOM_DEPTHS = [
     800.0, 900.0, 1000.0, 1250.0, 1500.0, 2000.0, 2500.0, 3000.0,
     4000.0, 5000.0,
 ]
-
-# ── HYCOM experiments ─────────────────────────────────────────────────
 
 HYCOM_EXPERIMENTS = {
     "reanalysis": {
@@ -48,23 +37,22 @@ HYCOM_EXPERIMENTS = {
 }
 
 
-# ── Helpers ───────────────────────────────────────────────────────────
-
-
 def get_nearest_hycom_depth(target_depth: float) -> float:
-    """Return the nearest HYCOM standard depth level to *target_depth*.
-
-    Parameters
-    ----------
-    target_depth : float
-        Requested depth in metres (positive downward).
-
-    Returns
-    -------
-    float
-        Nearest available HYCOM depth.
-    """
+    """Return the HYCOM standard depth level nearest to ``target_depth`` (m, positive down)."""
     return min(HYCOM_DEPTHS, key=lambda d: abs(d - target_depth))
+
+
+def hycom_levels_around(depth: float) -> list:
+    """The HYCOM levels on both sides of ``depth`` [m], or the one level at it,
+    from which :func:`otex.data.cmems.data_processing` interpolates."""
+    from .cmems import _LEVEL_TOLERANCE
+    levels = np.asarray(HYCOM_DEPTHS)
+    at = np.flatnonzero(np.abs(levels - depth) <= _LEVEL_TOLERANCE * depth)
+    if at.size:
+        return [float(levels[at[0]])]
+    if not levels[0] < depth < levels[-1]:
+        raise ValueError(f"{depth} m is outside the HYCOM levels ({levels[0]}-{levels[-1]} m)")
+    return [float(levels[levels < depth].max()), float(levels[levels > depth].min())]
 
 
 def get_hycom_experiment(year: int) -> dict:
@@ -73,8 +61,8 @@ def get_hycom_experiment(year: int) -> dict:
     Raises
     ------
     ValueError
-        If the requested year falls in the 2016-2018 gap between
-        the reanalysis and analysis products.
+        If ``year`` is outside 1994-2015 and 2019-2024 (including the
+        2016-2018 gap between the two products).
     """
     for exp in HYCOM_EXPERIMENTS.values():
         y_min, y_max = exp["years"]
@@ -91,28 +79,25 @@ def _lon_to_360(lon: float) -> float:
     return lon % 360.0
 
 
-# ── Main download function ───────────────────────────────────────────
-
-
 def download_data(cost_level, inputs, studied_region, new_path):
     """Download HYCOM ocean temperature data for a region.
 
-    Has the **same signature and return type** as
-    ``otex.data.cmems.download_data`` so it can be used as a drop-in
-    replacement.
-
-    The downloaded NetCDF files use CMEMS-compatible variable and
-    dimension names (``thetao``, ``latitude``, ``longitude``, ``depth``,
-    ``time``) so that ``data_processing()`` reads them without changes.
+    Drop-in replacement for :func:`otex.data.cmems.download_data`: same
+    signature, same file names (``T_<depth>m_<year>_<region>_<part>.nc``)
+    and CMEMS variable and dimension names (``thetao``, ``latitude``,
+    ``longitude``, ``depth``, ``time``). Each file holds the HYCOM levels
+    on both sides of its inlet depth (:func:`hycom_levels_around`). Files
+    are tagged ``otex_data_source = 'HYCOM'``.
 
     Parameters
     ----------
     cost_level : str
-        Cost assumption (``'low_cost'`` or ``'high_cost'``).
+        Unused; kept for signature compatibility.
     inputs : dict
         Configuration dictionary (from ``parameters_and_constants``).
     studied_region : str
-        Region name matching the bundled regions database.
+        Country / territory name or ISO code, resolved with
+        :func:`otex.data.regions.resolve_region`.
     new_path : str
         Output directory for downloaded NetCDF files.
 
@@ -120,6 +105,12 @@ def download_data(cost_level, inputs, studied_region, new_path):
     -------
     list[str]
         Paths to downloaded NetCDF files (WW files first, then CW).
+
+    Raises
+    ------
+    ValueError
+        If a year falls outside the HYCOM experiments (see
+        :func:`get_hycom_experiment`).
     """
     import xarray as xr
 
@@ -134,7 +125,7 @@ def download_data(cost_level, inputs, studied_region, new_path):
     depth_WW = inputs["length_WW_inlet"]
     depth_CW = inputs["length_CW_inlet"]
 
-    # Resolve simulated year range (multi-year support).
+    # Without year_start / year_end, use the year of date_start.
     year_start = inputs.get("year_start")
     year_end = inputs.get("year_end")
     if year_start is None or year_end is None:
@@ -146,10 +137,9 @@ def download_data(cost_level, inputs, studied_region, new_path):
     files: list[str] = []
 
     for depth in [depth_WW, depth_CW]:
-        nearest = get_nearest_hycom_depth(depth)
+        levels = hycom_levels_around(depth)
         print(
-            f"    [HYCOM download] Requested depth {depth}m → "
-            f"nearest HYCOM level {nearest}m",
+            f"    [HYCOM download] Requested depth {depth}m → HYCOM levels {levels} m",
             flush=True,
         )
 
@@ -179,7 +169,6 @@ def download_data(cost_level, inputs, studied_region, new_path):
                 filepath = os.path.join(new_path, filename)
                 files.append(filepath)
 
-                # Skip if already downloaded and valid
                 if os.path.exists(filepath):
                     try:
                         import netCDF4
@@ -199,30 +188,39 @@ def download_data(cost_level, inputs, studied_region, new_path):
                             pass
 
                     if readable:
-                        # Reusing a file on its name alone silently analysed
-                        # CMEMS files, or files with another download window.
-                        # Kept out of the try above so a mismatch is reported,
-                        # not treated as a corrupted file and deleted.
+                        # The name encodes neither the data source nor the
+                        # window, so check both. Outside the try above so a
+                        # mismatch raises instead of the file being deleted.
                         from otex.data.cache_validation import validate_cached_file
+                        from otex.data.cmems import _brackets
                         validate_cached_file(filepath, "HYCOM", north, south, west, east)
+                        with netCDF4.Dataset(filepath, "r") as cached:
+                            cached_levels = np.asarray(cached.variables["depth"][:], dtype=np.float64)
+                        if _brackets(cached_levels, depth):
+                            print(
+                                f"    [HYCOM download] {filename} already exists and is valid.",
+                                flush=True,
+                            )
+                            continue
+                        # Files of earlier versions hold only the level nearest the inlet.
                         print(
-                            f"    [HYCOM download] {filename} already exists and is valid.",
+                            f"    [HYCOM download] {filename} holds the levels {cached_levels} m, "
+                            f"not both sides of {depth} m: downloading it again.",
                             flush=True,
                         )
-                        continue
+                        os.remove(filepath)
 
                 start_time = _time()
                 print(
                     f"    [HYCOM download] Downloading {filename} "
-                    f"(depth={nearest}m, part {part + 1}/{parts})...",
+                    f"(depths={levels} m, part {part + 1}/{parts})...",
                     flush=True,
                 )
 
-                # Convert longitude to HYCOM 0-360 convention
                 west_360 = _lon_to_360(west)
                 east_360 = _lon_to_360(east)
 
-                # Convert dates to hours since time origin for OPeNDAP slicing
+                # OPeNDAP time axis is in hours since the experiment's origin.
                 import datetime
 
                 t_origin = datetime.datetime.strptime(
@@ -234,27 +232,23 @@ def download_data(cost_level, inputs, studied_region, new_path):
                 hours_start = (t_start - t_origin).total_seconds() / 3600.0
                 hours_end = (t_end - t_origin).total_seconds() / 3600.0
 
-                # Open OPeNDAP dataset (lazy — no data transferred yet)
+                # Lazy open; data is transferred by .load() below.
                 ds = xr.open_dataset(opendap_url, decode_times=False)
 
                 try:
-                    # Select depth (exact match since we mapped to nearest)
-                    ds_depth = ds.sel(depth=nearest, method="nearest")
+                    ds_depth = ds.sel(depth=levels, method="nearest")
 
-                    # Select time range
                     ds_time = ds_depth.sel(
                         time=slice(hours_start, hours_end),
                     )
 
-                    # Select spatial extent
-                    # Handle the case where west > east in 0-360 (crossing 0° meridian)
+                    # In 0-360, a window crossing the prime meridian has west > east.
                     if west_360 <= east_360:
                         ds_sub = ds_time.sel(
                             lat=slice(south, north),
                             lon=slice(west_360, east_360),
                         )
                     else:
-                        # Region crosses 0° meridian — select both sides
                         ds_west = ds_time.sel(
                             lat=slice(south, north),
                             lon=slice(west_360, 360.0),
@@ -265,13 +259,9 @@ def download_data(cost_level, inputs, studied_region, new_path):
                         )
                         ds_sub = xr.concat([ds_west, ds_east], dim="lon")
 
-                    # Extract only temperature variable
                     temp = ds_sub["water_temp"].load()
 
-                    # Build a CMEMS-compatible dataset:
-                    #   variable  : thetao
-                    #   dimensions: time, depth, latitude, longitude
-                    #   depth is a scalar coordinate expanded to a length-1 dim
+                    # CMEMS layout: thetao(time, depth, latitude, longitude).
                     out_ds = xr.Dataset(
                         {
                             "thetao": xr.DataArray(
@@ -287,11 +277,11 @@ def download_data(cost_level, inputs, studied_region, new_path):
                                 ds_sub["time"].values,
                                 {"units": f"hours since {experiment['time_origin']}"},
                             ),
-                            "depth": ("depth", [nearest]),
+                            "depth": ("depth", levels),
                             "latitude": ("latitude", ds_sub["lat"].values),
                             "longitude": (
                                 "longitude",
-                                # Convert back to -180..180 for CMEMS compatibility
+                                # Back to -180..180, as in CMEMS.
                                 np.where(
                                     ds_sub["lon"].values > 180,
                                     ds_sub["lon"].values - 360,
@@ -301,12 +291,11 @@ def download_data(cost_level, inputs, studied_region, new_path):
                         },
                     )
 
-                    # Tag the file so a later run can tell it from a CMEMS
-                    # download of the same name (see otex.data.cache_validation).
+                    # Lets otex.data.cache_validation tell it from a CMEMS
+                    # download of the same name.
                     out_ds.attrs["otex_data_source"] = "HYCOM"
                     out_ds.attrs["source"] = opendap_url
 
-                    # Ensure output directory exists
                     os.makedirs(os.path.dirname(filepath) or new_path, exist_ok=True)
 
                     out_ds.to_netcdf(filepath, format="NETCDF3_CLASSIC")

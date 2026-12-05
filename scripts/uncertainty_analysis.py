@@ -23,7 +23,6 @@ import argparse
 import sys
 from pathlib import Path
 
-import numpy as np
 import matplotlib.pyplot as plt
 
 
@@ -73,13 +72,11 @@ def main():
 
     args = parser.parse_args()
 
-    # Validate temperature difference
     delta_T = args.T_WW - args.T_CW
     if delta_T < 15:
         print(f"Warning: Temperature difference ({delta_T:.1f}°C) is low for OTEC.")
         print("Typical values are 20-25°C.")
 
-    # Import analysis modules
     try:
         from otex.analysis import (
             MonteCarloAnalysis, UncertaintyConfig,

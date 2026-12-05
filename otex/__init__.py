@@ -6,24 +6,24 @@ A Python library for OTEC plant design, simulation, and analysis.
 Main modules:
 - otex.core: Thermodynamic cycles, working fluids, and mixture properties
 - otex.plant: Plant sizing, operation, and component modeling
-- otex.economics: Cost analysis, LCOE calculations, and optimization
-- otex.data: Oceanographic data processing (CMEMS, NetCDF)
-- otex.config: Centralized configuration management
+- otex.economics: Costs and LCOE
+- otex.optimization: Per-site design optimisation
+- otex.analysis: Uncertainty and sensitivity analysis
+- otex.data: Oceanographic data (CMEMS, HYCOM) and site catalogues
+- otex.config: Configuration
 """
 
 def _read_version():
-    """Version of the running OTEX, taken from the single place it is set.
+    """Version of the running OTEX, read from the package metadata.
 
-    ``pyproject.toml`` is the only file a release bumps. A hardcoded string
-    here went stale at 0.3.1 and was reported by ``otex.__version__`` (and
-    stamped into exported results) through 0.5.3.
+    ``pyproject.toml`` is the only place a release sets it; an uninstalled
+    source tree reads it from there, and anything else gives "0+unknown".
     """
     from importlib.metadata import PackageNotFoundError, version
     try:
         return version("otex")
     except PackageNotFoundError:
         pass
-    # Source tree that was never installed: read the adjacent pyproject.toml.
     import re
     from pathlib import Path
     try:
@@ -41,7 +41,6 @@ __author__ = "OTEX Development Team"
 
 from .config import OTEXConfig, get_default_config
 
-# Core exports
 from .core import (
     ThermodynamicCycle,
     RankineClosedCycle,
@@ -56,15 +55,11 @@ from .core import (
     get_working_fluid,
     AmmoniaWaterMixture,
 )
-
-# Plant exports
 from .plant import (
     otec_sizing,
     otec_operation,
     enthalpies_entropies,
 )
-
-# Economics exports
 from .economics import (
     capex_opex_lcoe,
     lcoe_time_series,
@@ -73,9 +68,6 @@ from .economics import (
     HIGH_COST,
     get_cost_scheme,
 )
-
-# Regional analysis - lazy import to avoid copernicusmarine dependency at package import
-# from .regional import run_regional_analysis  # Moved to __getattr__
 
 __all__ = [
     # Version
@@ -115,7 +107,7 @@ __all__ = [
 
 
 def __getattr__(name):
-    """Lazy import for regional analysis to avoid copernicusmarine dependency."""
+    """Import ``run_regional_analysis`` on first use: it needs copernicusmarine."""
     if name == "run_regional_analysis":
         from .regional import run_regional_analysis
         return run_regional_analysis

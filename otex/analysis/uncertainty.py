@@ -1,33 +1,33 @@
 # -*- coding: utf-8 -*-
 """
-Monte Carlo Uncertainty Analysis for OTEC plants.
+Monte Carlo uncertainty analysis for OTEC plants.
 
-Implements Latin Hypercube Sampling for propagating parameter uncertainty
-through the OTEC sizing and cost models.
+Propagates parameter uncertainty through the sizing and cost models with
+Latin Hypercube Sampling.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 from scipy.stats import qmc, skew, kurtosis
 from tqdm import tqdm
 
-from .distributions import UncertaintyConfig, UncertainParameter
+from .distributions import UncertaintyConfig, get_default_parameters
 
 
 @dataclass
 class UncertaintyResults:
     """
-    Results from Monte Carlo uncertainty analysis.
+    Results from Monte Carlo uncertainty analysis; NaN marks a failed run.
 
     Attributes:
-        samples: Parameter samples array (n_samples, n_params)
-        lcoe: LCOE values for each sample (n_samples,)
-        net_power: Net power output for each sample (n_samples,)
-        capex: Total CAPEX for each sample (n_samples,)
-        opex: Annual OPEX for each sample (n_samples,)
-        parameter_names: Names of parameters in order
+        samples: Parameter samples, shape (n_samples, n_params)
+        lcoe: LCOE [ct/kWh], shape (n_samples,)
+        net_power: Net power [kW], negative for output, shape (n_samples,)
+        capex: Total CAPEX [USD], shape (n_samples,)
+        opex: Annual OPEX [USD/yr], shape (n_samples,)
+        parameter_names: Parameter names, in column order of ``samples``
         config: Configuration used for the analysis
     """
     samples: np.ndarray
@@ -40,10 +40,10 @@ class UncertaintyResults:
 
     def compute_statistics(self) -> Dict[str, Dict[str, float]]:
         """
-        Compute summary statistics for all output variables.
+        Summary statistics of each output, ignoring NaN runs.
 
         Returns:
-            Nested dictionary with statistics for each output variable
+            ``{output: {f'{output}_mean': ..., f'{output}_p95': ..., ...}}``
         """
         outputs = {
             'lcoe': self.lcoe,
@@ -57,7 +57,6 @@ class UncertaintyResults:
             if len(values) == 0:
                 continue
 
-            # Remove NaN values for statistics
             valid = values[~np.isnan(values)]
             if len(valid) == 0:
                 stats[name] = {f'{name}_mean': np.nan}
@@ -86,15 +85,8 @@ class UncertaintyResults:
 
     def to_dataframe(self):
         """
-        Return a tidy pandas DataFrame with all MC samples and outputs.
-
-        Each row is one simulation run.  Columns are the uncertain parameter
-        names followed by ``lcoe``, ``net_power``, ``capex``, ``opex``, and
-        ``valid`` (bool — True if the run converged).
-
-        Returns
-        -------
-        pd.DataFrame
+        One row per run: ``sample_id``, the parameters, ``lcoe``,
+        ``net_power``, ``capex``, ``opex`` and ``valid`` (LCOE not NaN).
         """
         from .export import make_samples_df
         return make_samples_df(self)
@@ -103,14 +95,14 @@ class UncertaintyResults:
         self, output: str = 'lcoe', confidence: float = 0.90
     ) -> tuple:
         """
-        Get confidence interval for specified output.
+        Central percentile interval of an output, ignoring NaN runs.
 
         Args:
-            output: Output variable ('lcoe', 'net_power', 'capex', 'opex')
-            confidence: Confidence level (default 0.90 = 90%)
+            output: 'lcoe', 'net_power', 'capex' or 'opex'
+            confidence: Fraction of runs inside (0.90 gives P5 to P95)
 
         Returns:
-            Tuple of (lower, upper) bounds
+            (lower, upper)
         """
         values = getattr(self, output)
         valid = values[~np.isnan(values)]
@@ -122,100 +114,72 @@ class UncertaintyResults:
         return lower, upper
 
 
-def _run_single_simulation(args: tuple) -> Dict[str, float]:
+# UncertainParameter names that differ from their inputs key.
+_INPUT_KEYS = {
+    'turbine_isentropic_efficiency': 'eff_isen_turb',
+    'pump_isentropic_efficiency': 'eff_isen_pump',
+}
+_OUTPUTS = ('lcoe', 'net_power', 'capex', 'opex')
+
+
+def _run_model(
+    T_WW: float,
+    T_CW: float,
+    param_overrides: Dict[str, float],
+    p_gross: float = -100000,
+    cost_level: str = 'low_cost',
+    cycle_type: str = 'rankine_closed',
+    fluid_type: str = 'ammonia',
+    installation_type: str = 'offshore',
+    use_coolprop: bool = True,
+) -> Dict[str, float]:
+    """LCOE, net power, CAPEX and OPEX of one plant with some parameters overridden.
+
+    The plant sits 10 km offshore and cools both seawater streams by 3 K.
+    ``param_overrides`` maps :class:`UncertainParameter` names to values.
+    All NaN if the model raises.
     """
-    Run a single OTEC simulation with given parameters.
-
-    This is a standalone function for parallel execution.
-
-    Args:
-        args: Tuple of (sample_values, param_names, T_WW, T_CW, p_gross,
-                        cost_level, base_inputs)
-
-    Returns:
-        Dictionary with simulation results
-    """
-    (sample_values, param_names, T_WW, T_CW, p_gross, cost_level,
-     base_inputs, cycle_type, fluid_type, installation_type,
-     use_coolprop) = args
-
-    # Import here to avoid pickling issues in multiprocessing
     from otex.config import parameters_and_constants
     from otex.plant.sizing import otec_sizing
-    from otex.economics.costs import capex_opex_lcoe
+    from otex.economics.costs import capex_opex_lcoe, transmission_efficiency
 
     try:
-        # Get fresh inputs dict — cycle/fluid/install must propagate so
-        # uncertainty bounds are evaluated against the *requested* cycle
-        # (Kalina, Uehara, etc.), not the silent default rankine_closed.
         inputs = parameters_and_constants(
             p_gross=p_gross, cost_level=cost_level,
             cycle_type=cycle_type, fluid_type=fluid_type,
             installation_type=installation_type,
             use_coolprop=use_coolprop,
         )
+        for name, value in param_overrides.items():
+            inputs[_INPUT_KEYS.get(name, name)] = value
+        if 'discount_rate' in param_overrides:
+            r, n = inputs['discount_rate'], inputs['lifetime']
+            inputs['crf'] = r * (1 + r)**n / ((1 + r)**n - 1)
 
-        # Apply sampled parameter values
-        for name, value in zip(param_names, sample_values):
-            if name == 'turbine_isentropic_efficiency':
-                inputs['eff_isen_turb'] = value
-            elif name == 'pump_isentropic_efficiency':
-                inputs['eff_isen_pump'] = value
-            elif name == 'U_evap':
-                inputs['U_evap'] = value
-            elif name == 'U_cond':
-                inputs['U_cond'] = value
-            elif name == 'discount_rate':
-                inputs['discount_rate'] = value
-                # Recalculate CRF with new discount rate
-                r = value
-                n = inputs['lifetime']
-                inputs['crf'] = r * (1 + r)**n / ((1 + r)**n - 1)
-            else:
-                # For cost factors and other parameters, add directly
-                inputs[name] = value
+        inputs['dist_shore'] = np.array([10.0])
+        inputs['eff_trans'] = transmission_efficiency(inputs['dist_shore'],
+                                                      inputs.get('threshold_AC_DC', 50.0))
 
-        # Use fixed temperature deltas for sizing
-        del_T_WW = 3.0
-        del_T_CW = 3.0
-
-        # Set distance to shore and transmission efficiency
-        dist_shore = 10.0  # Default distance in km
-        inputs['dist_shore'] = np.array([dist_shore])
-
-        # Calculate transmission efficiency based on distance
-        # AC for <= 50 km, DC for > 50 km
-        threshold = inputs.get('threshold_AC_DC', 50.0)
-        if dist_shore <= threshold:
-            eff_trans = 0.979 - 1e-6 * dist_shore**2 - 9e-5 * dist_shore
-        else:
-            eff_trans = 0.964 - 8e-5 * dist_shore
-        inputs['eff_trans'] = eff_trans
-
-        # Convert temperatures to arrays for compatibility
-        T_WW_arr = np.array([T_WW])
-        T_CW_arr = np.array([T_CW])
-
-        # Run plant sizing
-        plant = otec_sizing(T_WW_arr, T_CW_arr, del_T_WW, del_T_CW, inputs, cost_level)
+        plant = otec_sizing(np.array([T_WW]), np.array([T_CW]), 3.0, 3.0, inputs, cost_level)
         _, capex, opex, lcoe = capex_opex_lcoe(plant, inputs, cost_level)
-
         return {
             'lcoe': float(lcoe[0]),
             'net_power': float(plant['p_net_nom'][0]),
             'capex': float(capex[0]),
             'opex': float(opex[0]),
-            'valid': True
         }
-
     except Exception:
-        return {
-            'lcoe': np.nan,
-            'net_power': np.nan,
-            'capex': np.nan,
-            'opex': np.nan,
-            'valid': False
-        }
+        return dict.fromkeys(_OUTPUTS, np.nan)
+
+
+def _run_single_simulation(args: tuple) -> Dict[str, float]:
+    """:func:`_run_model` for one sample, for process pools.
+
+    ``args`` is ``(sample_values, param_names, T_WW, T_CW, p_gross,
+    cost_level, cycle_type, fluid_type, installation_type, use_coolprop)``.
+    """
+    values, names, T_WW, T_CW, *model_args = args
+    return _run_model(T_WW, T_CW, dict(zip(names, values)), *model_args)
 
 
 class MonteCarloAnalysis:
@@ -244,22 +208,17 @@ class MonteCarloAnalysis:
         use_coolprop: bool = True,
     ):
         """
-        Initialize Monte Carlo analysis.
-
         Args:
             T_WW: Warm water temperature (°C)
             T_CW: Cold water temperature (°C)
-            config: Uncertainty configuration (uses defaults if None)
+            config: Uncertainty configuration (defaults if None)
             p_gross: Gross power output (kW, negative)
-            cost_level: Cost scenario ('low_cost' or 'high_cost')
-            cycle_type: Thermodynamic cycle to evaluate.
-            fluid_type: Working fluid.
-            installation_type: 'offshore' or 'onshore'.
-            use_coolprop: Whether to use CoolProp for fluid properties.
+            cost_level: 'low_cost' or 'high_cost'
+            installation_type: 'offshore' or 'onshore'
         """
         self.T_WW = T_WW
         self.T_CW = T_CW
-        self.config = config or UncertaintyConfig()
+        self.config = config or UncertaintyConfig(parameters=get_default_parameters(cycle_type, installation_type))
         self.p_gross = p_gross
         self.cost_level = cost_level
         self.cycle_type = cycle_type
@@ -271,20 +230,16 @@ class MonteCarloAnalysis:
 
     def _generate_samples(self) -> np.ndarray:
         """
-        Generate parameter samples using Latin Hypercube Sampling.
-
-        Returns:
-            Array of shape (n_samples, n_params) with sampled values
+        Latin Hypercube samples, shape (n_samples, n_params).
         """
         n_samples = self.config.n_samples
         n_params = self.config.n_params
         seed = self.config.seed
 
-        # Generate LHS samples in [0, 1]^d
         sampler = qmc.LatinHypercube(d=n_params, seed=seed)
         unit_samples = sampler.random(n=n_samples)
 
-        # Transform to parameter space using inverse CDF
+        # Map the unit hypercube through each parameter's inverse CDF
         samples = np.zeros((n_samples, n_params))
         for i, param in enumerate(self.config.parameters):
             samples[:, i] = param.ppf(unit_samples[:, i])
@@ -293,42 +248,34 @@ class MonteCarloAnalysis:
 
     @property
     def samples(self) -> np.ndarray:
-        """Get or generate LHS samples."""
+        """LHS samples, generated on first access."""
         if self._samples is None:
             self._samples = self._generate_samples()
         return self._samples
 
     def run(self, show_progress: bool = True) -> UncertaintyResults:
         """
-        Execute Monte Carlo simulation.
-
-        Args:
-            show_progress: Whether to show progress bar
-
-        Returns:
-            UncertaintyResults with all simulation outcomes
+        Run every sample, in a process pool when ``config.parallel`` is set
+        and there are more than 10 samples.
         """
         samples = self.samples
         n_samples = self.config.n_samples
         param_names = self.config.parameter_names
 
-        # Initialize result arrays
         lcoe = np.zeros(n_samples)
         net_power = np.zeros(n_samples)
         capex = np.zeros(n_samples)
         opex = np.zeros(n_samples)
 
-        # Prepare arguments for each simulation
         args_list = [
             (samples[i], param_names, self.T_WW, self.T_CW,
-             self.p_gross, self.cost_level, None,
+             self.p_gross, self.cost_level,
              self.cycle_type, self.fluid_type, self.installation_type,
              self.use_coolprop)
             for i in range(n_samples)
         ]
 
         if self.config.parallel and self.config.n_samples > 10:
-            # Parallel execution
             n_workers = self.config.n_workers
             with ProcessPoolExecutor(max_workers=n_workers) as executor:
                 futures = {
@@ -348,7 +295,6 @@ class MonteCarloAnalysis:
                     capex[i] = result['capex']
                     opex[i] = result['opex']
         else:
-            # Sequential execution
             iterator = range(n_samples)
             if show_progress:
                 iterator = tqdm(iterator, desc="Monte Carlo")
@@ -374,14 +320,11 @@ class MonteCarloAnalysis:
         self, results: UncertaintyResults, output: str = 'lcoe'
     ) -> Dict[str, float]:
         """
-        Compute Spearman rank correlations between parameters and output.
-
-        Args:
-            results: Results from run()
-            output: Output variable to correlate with
+        Spearman rank correlation of each parameter with ``output``,
+        over the runs where it is not NaN.
 
         Returns:
-            Dictionary mapping parameter names to correlation coefficients
+            ``{parameter_name: rho}``
         """
         from scipy.stats import spearmanr
 

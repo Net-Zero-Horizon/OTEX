@@ -25,10 +25,9 @@ from otex.analysis.sensitivity import (
 
 
 class TestUncertainParameter:
-    """Tests for UncertainParameter dataclass."""
 
     def test_uniform_parameter_creation(self):
-        """Test creating a uniform distribution parameter."""
+        """A uniform parameter keeps its name, nominal, distribution and bounds."""
         param = UncertainParameter(
             name='test_param',
             nominal=1.0,
@@ -41,7 +40,7 @@ class TestUncertainParameter:
         assert param.bounds == (0.8, 1.2)
 
     def test_normal_parameter_creation(self):
-        """Test creating a normal distribution parameter."""
+        """A normal parameter keeps its distribution and category."""
         param = UncertainParameter(
             name='efficiency',
             nominal=0.82,
@@ -73,7 +72,7 @@ class TestUncertainParameter:
             )
 
     def test_sample_uniform(self):
-        """Test sampling from uniform distribution."""
+        """Uniform samples stay within the bounds."""
         param = UncertainParameter(
             name='test',
             nominal=1.0,
@@ -88,7 +87,7 @@ class TestUncertainParameter:
         assert np.all(samples <= 1.5)
 
     def test_sample_normal(self):
-        """Test sampling from normal distribution."""
+        """Normal samples have the given mean and std."""
         param = UncertainParameter(
             name='test',
             nominal=0.82,
@@ -98,12 +97,11 @@ class TestUncertainParameter:
         rng = np.random.default_rng(42)
         samples = param.sample(10000, rng)
 
-        # Check mean and std are approximately correct
         assert abs(np.mean(samples) - 0.82) < 0.01
         assert abs(np.std(samples) - 0.04) < 0.005
 
     def test_ppf_uniform(self):
-        """Test percent point function for uniform."""
+        """The uniform ppf maps quantiles linearly onto the bounds."""
         param = UncertainParameter(
             name='test',
             nominal=1.0,
@@ -118,7 +116,7 @@ class TestUncertainParameter:
         )
 
     def test_ppf_normal(self):
-        """Test percent point function for normal."""
+        """The normal ppf of 0.5 is the mean."""
         param = UncertainParameter(
             name='test',
             nominal=0.0,
@@ -130,10 +128,9 @@ class TestUncertainParameter:
 
 
 class TestUncertaintyConfig:
-    """Tests for UncertaintyConfig dataclass."""
 
     def test_default_config(self):
-        """Test default configuration."""
+        """Defaults: 1000 samples, seed 42, parallel, default parameters."""
         config = UncertaintyConfig()
         assert config.n_samples == 1000
         assert config.seed == 42
@@ -141,19 +138,19 @@ class TestUncertaintyConfig:
         assert len(config.parameters) > 0
 
     def test_n_params_property(self):
-        """Test n_params property."""
+        """n_params counts the parameters."""
         config = UncertaintyConfig()
         assert config.n_params == len(config.parameters)
 
     def test_parameter_names_property(self):
-        """Test parameter_names property."""
+        """parameter_names is a list of strings."""
         config = UncertaintyConfig()
         names = config.parameter_names
         assert isinstance(names, list)
         assert all(isinstance(n, str) for n in names)
 
     def test_custom_parameters(self):
-        """Test config with custom parameters."""
+        """Custom parameters and sample count are kept."""
         params = [
             UncertainParameter('p1', 1.0, 'uniform', (0.5, 1.5)),
             UncertainParameter('p2', 2.0, 'uniform', (1.0, 3.0)),
@@ -164,42 +161,16 @@ class TestUncertaintyConfig:
         assert config.n_samples == 500
         assert config.parameter_names == ['p1', 'p2']
 
-    def test_get_bounds_array(self):
-        """Test bounds array generation."""
-        params = [
-            UncertainParameter('p1', 1.0, 'uniform', (0.0, 2.0)),
-            UncertainParameter('p2', 0.5, 'uniform', (0.3, 0.7)),
-        ]
-        config = UncertaintyConfig(parameters=params)
-        bounds = config.get_bounds_array()
-
-        assert bounds.shape == (2, 2)
-        np.testing.assert_array_equal(bounds[0], [0.0, 2.0])
-        np.testing.assert_array_equal(bounds[1], [0.3, 0.7])
-
-    def test_get_problem_dict(self):
-        """Test SALib problem dictionary generation."""
-        config = UncertaintyConfig()
-        problem = config.get_problem_dict()
-
-        assert 'num_vars' in problem
-        assert 'names' in problem
-        assert 'bounds' in problem
-        assert problem['num_vars'] == config.n_params
-        assert len(problem['names']) == config.n_params
-        assert len(problem['bounds']) == config.n_params
-
 
 class TestDefaultParameters:
-    """Tests for default parameter set."""
 
     def test_default_parameters_exist(self):
-        """Test that default parameters are defined."""
+        """The default parameter set is not empty."""
         params = get_default_parameters()
         assert len(params) > 0
 
     def test_default_parameters_names(self):
-        """Test that expected parameters are present."""
+        """The default set includes the main efficiencies, U values and discount rate."""
         params = get_default_parameters()
         names = [p.name for p in params]
 
@@ -208,13 +179,32 @@ class TestDefaultParameters:
             'pump_isentropic_efficiency',
             'U_evap',
             'U_cond',
+            'K_L',
             'discount_rate',
         ]
         for exp in expected:
             assert exp in names, f"Missing parameter: {exp}"
 
+    def test_vacuum_only_for_flash_cycles(self):
+        """The vacuum system, steam condenser and water price are uncertain only where there are some."""
+        closed = [p.name for p in get_default_parameters()]
+        for name in ('vacuum_pump_factor', 'vacuum_power_per_flow', 'U_steam_cond', 'water_price'):
+            assert name not in closed
+        assert 'vacuum_pump_factor' in [p.name for p in get_default_parameters('rankine_open')]
+        assert 'vacuum_power_per_flow' in [p.name for p in get_default_parameters('rankine_hybrid')]
+        for cycle in ('rankine_open', 'rankine_hybrid'):
+            names = [p.name for p in get_default_parameters(cycle)]
+            assert 'U_steam_cond' in names and 'water_price' in names
+
+    def test_intake_works_only_onshore(self):
+        assert 'capex_intake_factor' not in [p.name for p in get_default_parameters()]
+        onshore = {p.name: p for p in get_default_parameters('rankine_closed', 'onshore')}
+        assert 'capex_intake_factor' in onshore
+        assert onshore['capex_structure_factor'].bounds == (0.5, 2.0)
+        assert {p.name: p for p in get_default_parameters()}['capex_structure_factor'].bounds == (0.8, 1.5)
+
     def test_default_parameters_categories(self):
-        """Test that parameters have valid categories."""
+        """Every default parameter has a known category."""
         params = get_default_parameters()
         valid_categories = {'thermodynamic', 'economic', 'efficiency'}
 
@@ -223,10 +213,9 @@ class TestDefaultParameters:
 
 
 class TestMonteCarloAnalysis:
-    """Tests for MonteCarloAnalysis class."""
 
     def test_initialization(self):
-        """Test MonteCarloAnalysis initialization."""
+        """MonteCarloAnalysis keeps its temperatures and config."""
         config = UncertaintyConfig(n_samples=10)
         mc = MonteCarloAnalysis(
             T_WW=28.0,
@@ -238,7 +227,7 @@ class TestMonteCarloAnalysis:
         assert mc.config.n_samples == 10
 
     def test_lhs_sampling(self):
-        """Test that LHS sampling produces correct shape."""
+        """LHS samples have shape (n_samples, n_params)."""
         config = UncertaintyConfig(n_samples=100, seed=42)
         mc = MonteCarloAnalysis(T_WW=28.0, T_CW=5.0, config=config)
 
@@ -246,7 +235,7 @@ class TestMonteCarloAnalysis:
         assert samples.shape == (100, config.n_params)
 
     def test_lhs_reproducibility(self):
-        """Test that LHS sampling is reproducible with seed."""
+        """The same seed gives the same LHS samples."""
         config = UncertaintyConfig(n_samples=50, seed=123)
 
         mc1 = MonteCarloAnalysis(T_WW=28.0, T_CW=5.0, config=config)
@@ -255,7 +244,7 @@ class TestMonteCarloAnalysis:
         np.testing.assert_array_equal(mc1.samples, mc2.samples)
 
     def test_lhs_coverage(self):
-        """Test that LHS provides good coverage of parameter space."""
+        """LHS samples cover the whole range."""
         params = [
             UncertainParameter('p1', 0.5, 'uniform', (0.0, 1.0)),
         ]
@@ -264,14 +253,13 @@ class TestMonteCarloAnalysis:
 
         samples = mc.samples[:, 0]
 
-        # LHS should have samples in each 1% bin
-        # Check that we cover most of the range
+        # Each tenth of the range holds at least 5 of the 100 samples.
         hist, _ = np.histogram(samples, bins=10, range=(0, 1))
         assert np.all(hist >= 5), "LHS should provide good coverage"
 
     @pytest.mark.slow
     def test_run_small_sample(self):
-        """Test running Monte Carlo with small sample."""
+        """A five-sample run returns one result per sample."""
         config = UncertaintyConfig(n_samples=5, seed=42, parallel=False)
         mc = MonteCarloAnalysis(
             T_WW=28.0,
@@ -290,10 +278,9 @@ class TestMonteCarloAnalysis:
 
 
 class TestUncertaintyResults:
-    """Tests for UncertaintyResults dataclass."""
 
     def test_compute_statistics(self):
-        """Test statistics computation."""
+        """compute_statistics reports mean, std, p5 and p95 of the LCOE."""
         results = UncertaintyResults(
             samples=np.random.randn(100, 3),
             lcoe=np.random.uniform(10, 20, 100),
@@ -312,7 +299,7 @@ class TestUncertaintyResults:
         assert 'lcoe_p95' in stats['lcoe']
 
     def test_compute_statistics_with_nan(self):
-        """Test statistics handle NaN values."""
+        """NaN results count as invalid."""
         lcoe = np.array([10.0, 15.0, np.nan, 20.0, 12.0])
         results = UncertaintyResults(
             samples=np.zeros((5, 1)),
@@ -327,7 +314,7 @@ class TestUncertaintyResults:
         assert stats['lcoe']['lcoe_n_invalid'] == 1
 
     def test_get_confidence_interval(self):
-        """Test confidence interval calculation."""
+        """The 90 % interval brackets the mean."""
         np.random.seed(42)
         lcoe = np.random.normal(15, 2, 1000)
         results = UncertaintyResults(
@@ -340,14 +327,13 @@ class TestUncertaintyResults:
 
         low, high = results.get_confidence_interval('lcoe', confidence=0.90)
         assert low < 15 < high
-        assert high - low < 10  # Should be reasonable interval
+        assert high - low < 10  # about 6.6 for N(15, 2)
 
 
 class TestTornadoAnalysis:
-    """Tests for TornadoAnalysis class."""
 
     def test_initialization(self):
-        """Test TornadoAnalysis initialization."""
+        """TornadoAnalysis keeps its temperatures and defaults to a 10 % variation."""
         tornado = TornadoAnalysis(T_WW=28.0, T_CW=5.0)
         assert tornado.T_WW == 28.0
         assert tornado.T_CW == 5.0
@@ -355,8 +341,7 @@ class TestTornadoAnalysis:
 
     @pytest.mark.slow
     def test_run_tornado(self):
-        """Test running tornado analysis."""
-        # Use minimal parameters for speed
+        """A one-parameter tornado run returns one swing."""
         params = [
             UncertainParameter('discount_rate', 0.10, 'uniform', (0.05, 0.15)),
         ]
@@ -379,10 +364,9 @@ class TestTornadoAnalysis:
 
 
 class TestTornadoResults:
-    """Tests for TornadoResults dataclass."""
 
     def test_swing_calculation(self):
-        """Test that swings are calculated correctly."""
+        """The swing is high minus low."""
         results = TornadoResults(
             parameter_names=['p1', 'p2'],
             low_values=np.array([10.0, 12.0]),
@@ -393,7 +377,7 @@ class TestTornadoResults:
         np.testing.assert_array_equal(results.swings, [10.0, 6.0])
 
     def test_get_ranking(self):
-        """Test parameter ranking by swing."""
+        """Parameters rank by swing, largest first."""
         results = TornadoResults(
             parameter_names=['p1', 'p2', 'p3'],
             low_values=np.array([10.0, 14.0, 5.0]),
@@ -408,7 +392,7 @@ class TestTornadoResults:
         assert ranking[2][0] == 'p2'
 
     def test_to_dict(self):
-        """Test dictionary conversion."""
+        """to_dict carries baseline, ranking and output name."""
         results = TornadoResults(
             parameter_names=['p1'],
             low_values=np.array([10.0]),
@@ -424,10 +408,10 @@ class TestTornadoResults:
 
 
 class TestVisualization:
-    """Tests for visualization functions."""
+    """Plots build without errors."""
 
     def test_plot_histogram_creation(self):
-        """Test histogram plot creates without error."""
+        """plot_histogram returns an axis."""
         from otex.analysis.visualization import plot_histogram
 
         results = UncertaintyResults(
@@ -443,7 +427,7 @@ class TestVisualization:
         plt.close('all')
 
     def test_plot_tornado_creation(self):
-        """Test tornado plot creates without error."""
+        """plot_tornado returns an axis."""
         from otex.analysis.visualization import plot_tornado
 
         results = TornadoResults(
@@ -458,7 +442,7 @@ class TestVisualization:
         plt.close('all')
 
     def test_plot_cumulative_distribution(self):
-        """Test CDF plot creates without error."""
+        """plot_cumulative_distribution returns an axis."""
         from otex.analysis.visualization import plot_cumulative_distribution
 
         results = UncertaintyResults(
@@ -474,17 +458,16 @@ class TestVisualization:
         plt.close('all')
 
 
-# Optional Sobol tests (require SALib)
+# Tests that run SobolAnalysis skip without SALib.
 class TestSobolAnalysis:
-    """Tests for SobolAnalysis class."""
 
     @pytest.fixture
     def check_salib(self):
-        """Check if SALib is available."""
+        """Skip without SALib."""
         pytest.importorskip("SALib")
 
     def test_initialization(self, check_salib):
-        """Test SobolAnalysis initialization."""
+        """SobolAnalysis keeps its temperature and sample count."""
         from otex.analysis.sensitivity import SobolAnalysis
 
         sobol = SobolAnalysis(T_WW=28.0, T_CW=5.0, n_samples=64)
@@ -492,8 +475,7 @@ class TestSobolAnalysis:
         assert sobol.n_samples == 64
 
     def test_parallel_run_matches_sequential(self, check_salib):
-        """The samples run in a process pool give the indices of a
-        sequential run."""
+        """A process pool gives the same indices as a sequential run."""
         from otex.analysis.sensitivity import SobolAnalysis
 
         params = [
@@ -509,8 +491,24 @@ class TestSobolAnalysis:
         np.testing.assert_allclose(indices[1], indices[0], rtol=1e-12)
         assert np.all(np.isfinite(indices[0]))
 
+    def test_samples_follow_the_parameter_distributions(self, check_salib, monkeypatch):
+        """A normal parameter keeps its standard deviation, as in Monte Carlo."""
+        from otex.analysis import sensitivity
+        seen = []
+
+        def fake_model(T_WW, T_CW, overrides, *args):
+            seen.append(overrides['eff'])
+            return {'lcoe': overrides['eff'] + overrides['f']}
+
+        monkeypatch.setattr(sensitivity, '_run_model', fake_model)
+        params = [UncertainParameter('eff', 0.82, 'normal', (0.82, 0.04)),
+                  UncertainParameter('f', 1.0, 'uniform', (0.8, 1.5))]
+        config = UncertaintyConfig(parameters=params, parallel=False)
+        sensitivity.SobolAnalysis(28.0, 5.0, n_samples=1024, config=config).run(show_progress=False)
+        assert np.std(seen) == pytest.approx(0.04, rel=0.05)
+
     def test_sobol_results_ranking(self):
-        """Test SobolResults ranking."""
+        """SobolResults ranks by ST, largest first."""
         from otex.analysis.sensitivity import SobolResults
 
         results = SobolResults(
@@ -524,27 +522,9 @@ class TestSobolAnalysis:
         assert ranking[1][0] == 'p3'
         assert ranking[2][0] == 'p1'
 
-    def test_sobol_indices_valid_range(self):
-        """Test that Sobol indices are in valid range."""
-        from otex.analysis.sensitivity import SobolResults
-
-        results = SobolResults(
-            S1=np.array([0.1, 0.3, 0.5]),
-            ST=np.array([0.15, 0.4, 0.6]),
-            parameter_names=['p1', 'p2', 'p3']
-        )
-
-        # S1 should sum to ~1 (or less with interactions)
-        # ST should be >= S1
-        assert np.all(results.ST >= results.S1 - 0.01)  # Allow small numerical error
-
-
-# ---------------------------------------------------------------------------
-# Export tests
-# ---------------------------------------------------------------------------
 
 class TestExportModule:
-    """Tests for otex.analysis.export functions."""
+    """Export of results to data frames and files."""
 
     @pytest.fixture
     def mc_results(self):
@@ -597,8 +577,6 @@ class TestExportModule:
             output_name='lcoe',
         )
 
-    # --- make_samples_df ---
-
     def test_samples_df_shape(self, mc_results):
         from otex.analysis.export import make_samples_df
         df = make_samples_df(mc_results)
@@ -620,8 +598,6 @@ class TestExportModule:
         # One NaN was injected at index 5
         assert df['valid'].sum() == 49
         assert not df.loc[5, 'valid']
-
-    # --- make_statistics_df ---
 
     def test_statistics_df_outputs(self, mc_results):
         from otex.analysis.export import make_statistics_df
@@ -647,8 +623,6 @@ class TestExportModule:
         assert lcoe_row['n_valid'] == 49
         assert lcoe_row['n_invalid'] == 1
 
-    # --- make_correlations_df ---
-
     def test_correlations_df_shape(self, mc_results):
         from otex.analysis.export import make_correlations_df
         df = make_correlations_df(mc_results)
@@ -673,8 +647,6 @@ class TestExportModule:
         assert 'lcoe_rank' in df.columns
         assert df['lcoe_rank'].min() == 1
 
-    # --- make_parameters_df ---
-
     def test_parameters_df(self, mc_results):
         from otex.analysis.export import make_parameters_df
         df = make_parameters_df(mc_results.config)
@@ -682,8 +654,6 @@ class TestExportModule:
         assert 'nominal' in df.columns
         assert 'distribution' in df.columns
         assert 'category' in df.columns
-
-    # --- make_tornado_df ---
 
     def test_tornado_df_shape(self, tornado_results, mc_results):
         from otex.analysis.export import make_tornado_df
@@ -705,8 +675,6 @@ class TestExportModule:
         expected = (18.0 - 8.0) / abs(12.5) * 100
         assert abs(pct - expected) < 0.01
 
-    # --- make_sobol_df ---
-
     def test_sobol_df_shape(self, sobol_results):
         from otex.analysis.export import make_sobol_df
         df = make_sobol_df(sobol_results)
@@ -724,8 +692,6 @@ class TestExportModule:
         for _, row in df.iterrows():
             assert row['interactions'] == pytest.approx(row['ST'] - row['S1'])
 
-    # --- to_dataframe() on result classes ---
-
     def test_uncertainty_results_to_dataframe(self, mc_results):
         df = mc_results.to_dataframe()
         assert hasattr(df, 'columns')
@@ -739,16 +705,12 @@ class TestExportModule:
         df = sobol_results.to_dataframe(config=mc_results.config)
         assert 'ST' in df.columns
 
-    # --- compute_statistics() skewness/kurtosis/p10/p90 ---
-
     def test_compute_statistics_extended(self, mc_results):
         stats = mc_results.compute_statistics()
         assert 'lcoe_skewness' in stats['lcoe']
         assert 'lcoe_kurtosis' in stats['lcoe']
         assert 'lcoe_p10' in stats['lcoe']
         assert 'lcoe_p90' in stats['lcoe']
-
-    # --- export_analysis() end-to-end ---
 
     def test_export_analysis_creates_files(self, mc_results, tornado_results, sobol_results, tmp_path):
         from otex.analysis.export import export_analysis

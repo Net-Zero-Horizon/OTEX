@@ -1,22 +1,20 @@
 # -*- coding: utf-8 -*-
 """On-demand site builder for OTEC regional analyses.
 
-Produces the same DataFrame schema that earlier versions read from the
-bundled ``CMEMS_points_with_properties.csv`` (id, longitude, latitude,
-region, water_depth, dist_shore), but computes every column from
-authoritative sources at run time:
+Builds a DataFrame with columns id, longitude, latitude, region,
+water_depth and dist_shore:
 
-* coordinates → uniform grid at the oceanographic-data resolution
-  (default 0.083° to match CMEMS / HYCOM native cells);
+* coordinates → valid cells of the CMEMS / HYCOM grid mask (default), or
+  a uniform grid at ``grid_resolution`` (default 1/12°);
 * water_depth → ETOPO 2022 1-arcmin bathymetry (`bathymetry.py`);
 * dist_shore  → great-circle distance to Natural Earth coastline
   (`coastline.py`);
 * region      → label propagated from the caller.
 
-Sites are cached on disk in ``~/.otex/cache/sites/<key>.parquet`` so
-repeat calls take milliseconds. The cache key encodes bbox, depth
-filters, grid resolution and the buffer; changing any of those
-invalidates the cache automatically.
+Results are cached as ``$OTEX_CACHE_DIR/sites/<key>.parquet`` (default
+``~/.otex/cache/sites``). The key covers the bbox, depth filters, grid
+resolution, buffer, ``lat_max``, ``cmems_verify``, ``cmems_verify_depth``
+and ``data_source``.
 """
 
 from __future__ import annotations
@@ -31,14 +29,14 @@ import pandas as pd
 
 from .bathymetry import fetch_bathymetry
 from .coastline import distance_to_shore
+from .hycom import get_hycom_experiment
 from .regions import BBox, Region, resolve_region
 
 # Default native CMEMS / HYCOM grid resolution in degrees.
 _DEFAULT_GRID_RES_DEG = 1.0 / 12.0   # 0.0833°
 
-# Buffer applied to a region's tight admin-0 bbox to capture nearby
-# offshore waters. ~2° corresponds to ~220 km, which covers any
-# reasonable OTEC site (typical max distance ~200 km offshore).
+# Padding around a region's admin-0 bbox to reach offshore water. 2° (~220 km)
+# covers typical OTEC distances to shore of up to ~200 km.
 _DEFAULT_OFFSHORE_BUFFER_DEG = 2.0
 
 
@@ -63,16 +61,18 @@ def _cache_key(
     cmems_verify: bool = False,
     cmems_verify_depth: Optional[float] = None,
     data_source: str = 'CMEMS',
+    hycom_year: int = 2023,
 ) -> str:
+    # The mask source (and HYCOM experiment) matters only with verification;
+    # left out otherwise so CMEMS and HYCOM runs share the unverified cache.
+    source = data_source.upper() if cmems_verify else None
+    if source == 'HYCOM':
+        source = (source, get_hycom_experiment(int(hycom_year))['url'])
     payload = repr((
         [b.as_tuple() for b in bboxes],
         region_label, min_depth, max_depth,
         grid_resolution, offshore_buffer, lat_max,
-        cmems_verify, cmems_verify_depth,
-        # data_source only matters when mask verification is active.
-        # Kept out of the tuple when unverified so the raw GEBCO cache
-        # stays shared across CMEMS and HYCOM callers.
-        (data_source.upper() if cmems_verify else None),
+        cmems_verify, cmems_verify_depth, source,
     )).encode()
     return hashlib.sha1(payload).hexdigest()[:14]
 
@@ -114,23 +114,17 @@ def _build_part(
     hycom_year: int = 2023,
     refresh: bool = False,
 ) -> pd.DataFrame:
-    """Build sites for a single bbox part (used per-part for multi-bbox regions).
+    """Build sites for one bbox part of a region.
 
-    When ``cmems_verify=True`` (default from :func:`build_sites`) the
-    candidate coordinates come directly from the temperature dataset's
-    own grid mask — every returned site is guaranteed to line up with a
-    valid CMEMS/HYCOM cell at ``cmems_verify_depth``, and no snap step
-    is needed downstream. When ``cmems_verify=False`` the legacy
-    synthetic ``_make_grid`` path is used and any misalignment with the
-    downstream dataset is left for ``data_processing`` to drop.
+    With ``cmems_verify`` the candidates are the valid cells of the
+    dataset's own grid mask at ``cmems_verify_depth`` (CMEMS or HYCOM per
+    ``data_source``), so they line up with the downstream lookup. Without
+    it they come from the uniform ``_make_grid`` grid, and
+    ``data_processing`` drops cells that miss the dataset's native grid.
     """
     expanded = _expand_bbox(bbox, offshore_buffer)
 
     if cmems_verify:
-        # Use the temperature dataset's own valid-cell grid as the
-        # candidate pool. Alignment with the downstream lookup in
-        # ``otex.data.cmems._extract_year_data`` is guaranteed by
-        # construction.
         src = data_source.upper()
         if src == 'HYCOM':
             from .hycom_mask import hycom_valid_mask
@@ -147,34 +141,27 @@ def _build_part(
                 south=expanded.south, north=expanded.north,
                 depth_m=cmems_verify_depth, refresh=refresh,
             )
-        # Enumerate valid cells directly. Round to 3 decimals at
-        # float64 precision so keys line up with the downstream
-        # lookup (which does the same after the 0.5.1 fix).
+        # Round to 3 decimals in float64, as the lookup in
+        # cmems._extract_year_data does.
         lat_idx, lon_idx = np.where(mask_arr)
         lon = np.round(lons_grid[lon_idx].astype(np.float64), 3)
         lat = np.round(lats_grid[lat_idx].astype(np.float64), 3)
     else:
-        # Legacy path: synthetic uniform grid at grid_resolution.
-        # Downstream data_processing may still drop cells whose
-        # coordinates don't match the dataset native grid — the
-        # 0.5.0/0.5.1 alignment work only kicks in when
-        # cmems_verify=True.
         lon, lat = _make_grid(expanded, grid_resolution)
 
-    # 1. Bathymetry: keep only ocean cells with depth in [min_depth, max_depth].
+    # Keep ocean cells with depth in [min_depth, max_depth].
     bat = fetch_bathymetry(
         north=expanded.north, south=expanded.south,
         east=expanded.east, west=expanded.west,
     )
     elev = bat.water_depth_at(lon, lat)            # negative = below sea level
-    # OTEX convention (matches the legacy CSV): water_depth is stored as
-    # the *elevation* — negative for ocean cells, e.g. -1500 m means 1500 m
-    # below sea level. Downstream filters in regional.py use this sign.
+    # water_depth is stored as elevation: -1500 means 1500 m below sea level.
+    # The filters in regional.py rely on this sign.
     depth_abs = -elev                               # positive depth in metres
     mask = (depth_abs >= min_depth) & (depth_abs <= max_depth)
     if not np.any(mask):
-        # No ocean cells (landlocked country or fully outside depth range).
-        # Don't include 'id' here — build_sites() adds it after concatenation.
+        # No ocean cells in the depth range. build_sites adds 'id' after
+        # concatenating the parts.
         return pd.DataFrame(columns=[
             'longitude', 'latitude', 'region',
             'water_depth', 'dist_shore',
@@ -184,7 +171,6 @@ def _build_part(
     lat_keep = lat[mask]
     elev_keep = elev[mask]                          # already negative for ocean
 
-    # 2. Distance to nearest coast (km).
     dist = distance_to_shore(lon_keep, lat_keep)
 
     # Sort by (lon, lat) so site IDs are deterministic across runs.
@@ -227,78 +213,59 @@ def build_sites(
         Direct bounding box, in degrees.
     polygon : shapely Polygon or MultiPolygon
         Custom area. Sites are generated within the polygon's bounds
-        and then masked by the polygon (set membership).
+        and then kept only if the polygon contains them.
     min_depth : float
-        Minimum ocean water depth (m, positive). Cells shallower than
-        this are excluded. Default 600 m matches OTEX's default
+        Minimum water depth (m, positive). Default 600 m, as
         ``DepthLimits.min_depth``.
     max_depth : float
-        Maximum ocean water depth (m, positive). Default 3000 m.
+        Maximum water depth (m, positive).
     grid_resolution : float
-        Site grid step in degrees. Default 1/12 ≈ 0.0833° to match
-        CMEMS (``cmems_mod_glo_phy_my_0.083deg_P1D-m``) and HYCOM
-        (``GLBy0.08``).
+        Grid step in degrees when ``cmems_verify`` is False. Default 1/12°,
+        the CMEMS (``cmems_mod_glo_phy_my_0.083deg_P1D-m``) and HYCOM
+        (``GLBy0.08``) resolution.
     offshore_buffer_deg : float
-        Buffer applied to the region's tight admin-0 bbox to capture
-        nearby offshore waters. Default 2° (~220 km), which is
-        sufficient for any practical OTEC distance to shore.
+        Padding around the region's admin-0 bbox to reach offshore water.
+        Default 2° (~220 km).
+    lat_max : float, optional
+        Keep only sites with ``abs(latitude) <= lat_max``.
     cmems_verify : bool
-        If True (default since 0.5.0), each candidate site is checked
-        against a CMEMS thetao snapshot at ``cmems_verify_depth`` and
-        dropped when the model returns NaN. This removes GEBCO cells
-        that CMEMS does not populate (typically ETOPO2 disagreements
-        near bank/channel bathymetry) *before* the year-long CMEMS
-        download in ``data_processing``, avoiding wasted I/O and
-        reflecting the truly usable pool of sites. Requires
-        ``copernicusmarine`` and a CMEMS-configured environment on the
-        first call per bbox; the mask is cached under
-        ``$OTEX_CACHE_DIR/cmems_mask/`` so subsequent (and offline)
-        calls are free. On failure a warning is logged and the
-        unverified pool is returned.
+        If True, the candidates are the cells where the dataset chosen by
+        ``data_source`` has data at ``cmems_verify_depth``, so cells the
+        year-long download would return as NaN never enter the catalogue.
+        The first call per bbox downloads a snapshot (CMEMS needs
+        ``copernicusmarine`` and credentials); the mask is then cached
+        under ``$OTEX_CACHE_DIR/cmems_mask/`` or ``hycom_mask/``. Download
+        errors propagate. If False, a uniform grid at ``grid_resolution``
+        is used.
     cmems_verify_depth : float
-        Depth (m below sea surface) at which to sample the mask.
-        Default 1062.44 m matches OTEX's default cold-water inlet
-        (``SeawaterPipes.cw_inlet_length``) and pyOTEC's
-        ``length_CW_inlet``. ``regional.run_regional_analysis`` passes
-        the run-time ``inputs['length_CW_inlet']`` instead of relying on
-        the default, so single-depth runs always mask at the same depth
-        the temperature dataset will be queried on. For the formal
-        per-site optimiser (``optimization`` package), which sweeps
-        ``depth_CW`` inside ``DepthLimits`` (typically 600-3000 m),
-        pass this argument set to the deepest depth the search will
-        visit — or disable the pre-filter with ``cmems_verify=False``
-        and let each candidate depth's NaN mask be applied downstream
-        on the fly.
+        Depth (m) at which the mask is sampled. The default 1062.44 m is
+        close to the default CW inlet length
+        (``SeawaterPipes.cw_inlet_length``, 1062.4 m);
+        ``regional.run_regional_analysis`` passes
+        ``inputs['length_CW_inlet']``. A search over CW depths should pass
+        the deepest depth it visits, or set ``cmems_verify=False``.
     data_source : {'CMEMS', 'HYCOM'}
-        Temperature dataset that will be queried downstream. Selects
-        which grid mask is used for the pre-filter: CMEMS (1/12°,
-        ETOPO2 bathymetry) or HYCOM (~0.04° lat × 0.08° lon, HYCOM
-        native bathymetry). Snapping and dedup are done against the
-        actual grid centres of the chosen dataset so that surviving
-        sites match what ``otex.data.cmems.data_processing`` will
-        populate. ``regional.run_regional_analysis`` forwards its own
-        ``inputs['data']`` here.
+        Dataset whose grid mask is used: CMEMS (1/12°, ETOPO2 bathymetry)
+        or HYCOM (~0.04° lat × 0.08° lon, its own bathymetry).
     hycom_year : int
-        Year used to pick the HYCOM experiment for the mask snapshot
-        (``GLBv0.08/expt_53.X`` for 1994-2015, ``GLBy0.08/expt_93.0``
-        for 2019-2024). Ignored when ``data_source == 'CMEMS'``.
-        Default 2023 picks the current analysis product; the mask is
-        bathymetric and effectively time-invariant.
+        Selects the HYCOM experiment for the mask snapshot
+        (``GLBv0.08/expt_53.X`` for 1994-2015, ``GLBy0.08/expt_93.0`` for
+        2019-2024). Ignored for CMEMS.
     refresh : bool
-        If True, ignore on-disk cache and re-compute.
+        If True, ignore on-disk caches and re-compute.
 
     Returns
     -------
     pandas.DataFrame
         Columns: ``id``, ``longitude``, ``latitude``, ``region``,
-        ``water_depth`` (m), ``dist_shore`` (km).
+        ``water_depth`` (elevation in m, negative below sea level),
+        ``dist_shore`` (km).
     """
     if sum(x is not None for x in (region, bbox, polygon)) != 1:
         raise ValueError(
             "build_sites: pass exactly one of region=, bbox=, polygon="
         )
 
-    # Resolve the input into a list of BBox parts and a region label.
     if region is not None:
         if isinstance(region, str):
             region = resolve_region(region)
@@ -318,23 +285,15 @@ def build_sites(
         bboxes = [BBox(north=maxy, south=miny, east=maxx, west=minx)]
         region_label = "custom_polygon"
 
-    # Cache lookup. lat_max, cmems_verify, cmems_verify_depth and
-    # data_source are all part of the key so runs with different mask
-    # settings don't share caches.
     cache_path = _cache_dir() / (_cache_key(
         bboxes, region_label, min_depth, max_depth,
         grid_resolution, offshore_buffer_deg, lat_max,
         cmems_verify, cmems_verify_depth if cmems_verify else None,
-        data_source=data_source,
+        data_source=data_source, hycom_year=hycom_year,
     ) + '.parquet')
     if cache_path.exists() and not refresh:
         return pd.read_parquet(cache_path)
 
-    # Build each part, then concatenate. Sites in different parts
-    # share a global ID space. When cmems_verify=True the temperature
-    # dataset's own grid is used inside _build_part, so surviving
-    # sites are already aligned with the downstream lookup — no snap
-    # step needed here at the outer level.
     frames = []
     for part in bboxes:
         df = _build_part(
@@ -351,8 +310,8 @@ def build_sites(
         frames.append(df)
     sites = pd.concat(frames, ignore_index=True)
 
-    # Optional polygon mask (only for `polygon=`; for region= the
-    # offshore buffer means polygon containment would clip too tight).
+    # Only for polygon=; for region= the containment test would drop the
+    # offshore buffer.
     if polygon is not None and not sites.empty:
         from shapely.geometry import Point
         keep = sites.apply(
@@ -361,21 +320,16 @@ def build_sites(
         )
         sites = sites[keep].reset_index(drop=True)
 
-    # Optional latitude cap (e.g. lat_max=40 restricts to ±40° for OTEC's
-    # tropical-and-subtropical operating envelope — outside that band the
-    # thermal gradient drops below ~18 °C).
     if lat_max is not None and not sites.empty:
         sites = sites[sites['latitude'].abs() <= float(lat_max)].reset_index(drop=True)
 
     if cmems_verify and not sites.empty:
-        # Mask filtering + grid alignment happened inside _build_part.
-        # Nothing left to do here besides the summary line.
         print(
             f"  [build_sites] {data_source.upper()} native grid: "
             f"{len(sites)} sites at {cmems_verify_depth:.0f} m."
         )
 
-    # Assign deterministic integer site IDs (lon-lat sorted within each part).
+    # Deterministic integer IDs, sorted by longitude then latitude across all parts.
     sites = sites.sort_values(['longitude', 'latitude']).reset_index(drop=True)
     sites.insert(0, 'id', np.arange(1, len(sites) + 1, dtype=np.int64))
 

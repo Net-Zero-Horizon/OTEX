@@ -65,8 +65,8 @@ OTEX enables researchers and engineers to:
 | Cycle | Description | Status |
 |-------|-------------|--------|
 | Rankine Closed | Ammonia/organic fluid closed loop | Stable |
-| Rankine Open | Flash evaporation of seawater | Stable |
-| Rankine Hybrid | Combined closed/open cycle | Stable |
+| Rankine Open | Flash evaporation of seawater; the condensate is fresh water | Stable |
+| Rankine Hybrid | Closed cycle, then a flash desalination stage on the seawater it leaves | Stable |
 | Kalina | Ammonia-water mixture boiling and condensing over a temperature glide | Stable |
 | Uehara | Kalina loop with turbine extraction and a feed heater | Stable |
 
@@ -277,15 +277,17 @@ OTEX/
 │   ├── plant/              # Plant sizing and operation
 │   ├── economics/          # Cost models and LCOE
 │   ├── analysis/           # Uncertainty and sensitivity
-│   ├── data/               # Data loading (CMEMS, HYCOM, NetCDF)
+│   ├── data/               # Data loading (CMEMS, HYCOM, sites, siting)
+│   ├── optimization/       # Cost-based design optimisation
 │   └── config.py           # Configuration management
 ├── scripts/                 # CLI scripts
-│   ├── regional_analysis.py
-│   ├── global_analysis.py
-│   └── uncertainty_analysis.py
+│   ├── regional_batch.py
+│   ├── uncertainty_analysis.py
+│   ├── build_siting_layers.py
+│   ├── validation_cases.py
+│   └── warm_layer_from_woa.py
 ├── tests/                   # Test suite
-├── docs/                    # Documentation
-└── data/                    # Reference data files
+└── docs/                    # Documentation
 ```
 
 ## Configuration Options
@@ -335,12 +337,6 @@ All existing code that uses `cost_level='low_cost'` or `cost_level='high_cost'` 
 - CoolProp (additional working fluids)
 - SALib (Sobol sensitivity analysis)
 
-## Acknowledgments
-
-OTEX builds upon [pyOTEC](https://github.com/JKALanger/pyOTEC) by Langer et al. See:
-
-> Langer, J., Blok, K. *The global techno-economic potential of floating, closed-cycle ocean thermal energy conversion.* J. Ocean Eng. Mar. Energy (2023). https://doi.org/10.1007/s40722-023-00301-1
-
 ## Citation
 
 If you use OTEX in your research, please cite:
@@ -356,11 +352,8 @@ We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guid
 ## License
 
 This project is licensed under the **Mozilla Public License v. 2.0** — see
-the [LICENSE](LICENSE) file for the full text. Portions of OTEX derive from
-[pyOTEC](https://github.com/JKALanger/pyOTEC) by Langer et al. (EUPL-1.2);
-see [NOTICE](NOTICE) for attribution. MPL-2.0 is listed as an EUPL-1.2
-compatible licence (Art. 5), so the combined work is redistributed under
-MPL-2.0.
+the [LICENSE](LICENSE) file for the full text, and [NOTICE](NOTICE) for
+third-party attributions.
 
 ---
 

@@ -3,17 +3,16 @@
 
 Three degradation models are supported:
 
-* ``constant``  — exponential decline at a fixed annual rate.
-* ``logistic``  — sigmoid decline that accelerates and saturates around an
-  inflection year, capturing accelerated wear once a damage threshold is
-  crossed.
-* ``step``      — discrete drops at scheduled major-maintenance milestones.
+* ``constant``: exponential decline at a fixed annual rate.
+* ``logistic``: sigmoid decline that accelerates and saturates around an
+  inflection year, for wear that speeds up past a damage threshold.
+* ``step``: discrete drops at scheduled major-maintenance years.
 
 Three OPEX escalation models are supported:
 
-* ``flat``        — no escalation (legacy behaviour).
-* ``fixed_rate``  — geometric escalation at a fixed annual rate.
-* ``indexed``     — user-supplied per-year multipliers (length must equal
+* ``flat``: no escalation.
+* ``fixed_rate``: geometric escalation at a fixed annual rate.
+* ``indexed``: user-supplied per-year multipliers (length must equal
   the project lifetime).
 """
 
@@ -25,15 +24,11 @@ from typing import List, Literal, Optional
 import numpy as np
 
 
-# ─── Degradation ──────────────────────────────────────────────────────
-
-
 @dataclass
 class DegradationConfig:
     """Power-output degradation model.
 
-    Use ``model`` to select which of the three families is active. Only the
-    parameters relevant to the selected model are read.
+    ``model`` selects the model; only its own parameters are read.
     """
 
     model: Literal['constant', 'logistic', 'step'] = 'constant'
@@ -52,10 +47,11 @@ class DegradationConfig:
 
 
 def degradation_factor(lifetime_years: int, cfg: DegradationConfig) -> np.ndarray:
-    """Return per-year multiplicative power factor for the project lifetime.
+    """Per-year multiplicative power factor over the project lifetime.
 
-    Year 0 (commissioning) has factor 1.0; subsequent years apply the chosen
-    model. Output shape is ``(lifetime_years,)``.
+    Year 0 (commissioning) has factor 1.0 for ``constant`` and for ``step``
+    unless a drop is scheduled at year 0; the ``logistic`` curve starts
+    slightly below 1. Output shape is ``(lifetime_years,)``.
     """
     if lifetime_years <= 0:
         raise ValueError(f"lifetime_years must be positive, got {lifetime_years}")
@@ -95,9 +91,6 @@ def degradation_factor(lifetime_years: int, cfg: DegradationConfig) -> np.ndarra
     raise ValueError(f"Unknown degradation model: {cfg.model!r}")
 
 
-# ─── OPEX escalation ──────────────────────────────────────────────────
-
-
 @dataclass
 class OpexEscalationConfig:
     """Year-on-year OPEX escalation model."""
@@ -113,7 +106,7 @@ class OpexEscalationConfig:
 
 
 def opex_escalation_factor(lifetime_years: int, cfg: OpexEscalationConfig) -> np.ndarray:
-    """Return per-year multiplicative OPEX factor for the project lifetime.
+    """Per-year multiplicative OPEX factor over the project lifetime.
 
     Year 0 has factor 1.0 for ``flat`` and ``fixed_rate`` (escalation begins
     in year 1). For ``indexed``, the user controls year 0 explicitly.
@@ -142,9 +135,6 @@ def opex_escalation_factor(lifetime_years: int, cfg: OpexEscalationConfig) -> np
         return np.asarray(cfg.index, dtype=np.float64)
 
     raise ValueError(f"Unknown OPEX escalation model: {cfg.model!r}")
-
-
-# ─── Cyclic extrapolation ─────────────────────────────────────────────
 
 
 def extrapolate_cyclic(p_net_by_year: np.ndarray, lifetime_years: int) -> np.ndarray:

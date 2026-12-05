@@ -1,17 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Distance-to-shore helper backed by Natural Earth coastlines.
+"""Distance to shore from Natural Earth 1:50m coastlines.
 
-Loads the Natural Earth 1:50m physical coastlines once (downloaded on
-first use), densifies them into a uniform point cloud (~2 km spacing),
-projects the points onto the unit sphere (ECEF) and builds a
-:class:`scipy.spatial.cKDTree`. Spot queries then return haversine arc
-distance to the nearest coastline point in kilometres.
-
-This replaces the ``dist_shore`` column that was hand-curated in the old
-``CMEMS_points_with_properties.csv`` bundle. Accuracy: ±1 km against
-geodesic ground truth for points within 1000 km of any coast, which is
-more than sufficient for OTEC siting (transmission cost models use
-distances of 5-200 km).
+The coastlines are downloaded once to ``$OTEX_CACHE_DIR/coastlines``
+(default ``~/.otex/cache/coastlines``), densified to points ~2 km apart,
+projected onto the unit sphere and indexed with a
+:class:`scipy.spatial.cKDTree`. Queries return the great-circle distance
+to the nearest coastline point in km, within about ±1 km of the geodesic
+distance for points within 1000 km of a coast.
 """
 
 from __future__ import annotations
@@ -21,23 +16,20 @@ import os
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 import numpy as np
 
 # Earth mean radius (km), spherical model.
 _EARTH_RADIUS_KM = 6371.0088
 
-# Default Natural Earth source. naciscdn.org is the official CDN mirror
-# used by geopandas; more stable than naturalearthdata.com.
+# naciscdn.org is Natural Earth's CDN, more stable than naturalearthdata.com.
 _DEFAULT_NE_COASTLINE_URL = (
     "https://naciscdn.org/naturalearth/50m/physical/ne_50m_coastline.zip"
 )
 NE_COASTLINE_URL = os.environ.get("OTEX_COASTLINE_URL", _DEFAULT_NE_COASTLINE_URL)
 
-# Coastline densification step in km. 2 km is fine grain enough for
-# OTEC siting (we never quote distances finer than ±1 km) while
-# producing a point cloud of ~250k points (manageable for cKDTree).
+# Densification step in km: about ±1 km accuracy from ~250k points.
 _DENSIFY_STEP_KM = 2.0
 
 
@@ -85,8 +77,7 @@ def _lonlat_to_ecef(lon_deg: np.ndarray, lat_deg: np.ndarray) -> np.ndarray:
 
 def _chord_to_arc_km(chord: np.ndarray) -> np.ndarray:
     """Convert chord length on unit sphere to arc length in km."""
-    # arc = 2 * R * arcsin(chord / 2). chord is dimensionless here
-    # (unit sphere), so we multiply by R afterwards.
+    # arc = 2 R arcsin(chord / 2), chord on the unit sphere.
     return 2.0 * _EARTH_RADIUS_KM * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0))
 
 
@@ -96,7 +87,6 @@ def _densify_linestring(coords: np.ndarray, step_km: float) -> np.ndarray:
         return coords
     out = [coords[0]]
     for a, b in zip(coords[:-1], coords[1:]):
-        # Approximate segment length via chord on unit sphere.
         ecef_a = _lonlat_to_ecef(np.array([a[0]]), np.array([a[1]]))[0]
         ecef_b = _lonlat_to_ecef(np.array([b[0]]), np.array([b[1]]))[0]
         seg_chord = float(np.linalg.norm(ecef_a - ecef_b))
@@ -131,10 +121,10 @@ _cached_index: Optional[CoastlineIndex] = None
 
 
 def get_coastline_index(refresh: bool = False) -> CoastlineIndex:
-    """Build (and memoise) a CoastlineIndex from Natural Earth coastlines.
+    """Build (and memoise in-process) a CoastlineIndex from Natural Earth coastlines.
 
-    The first call downloads ~10 MB and takes a few seconds; subsequent
-    calls within the same process return the cached index.
+    The first call downloads the shapefile if it is not cached and takes a
+    few seconds.
     """
     global _cached_index
     if _cached_index is not None and not refresh:
@@ -150,7 +140,6 @@ def get_coastline_index(refresh: bool = False) -> CoastlineIndex:
     for geom in gdf.geometry:
         if geom is None or geom.is_empty:
             continue
-        # Coastlines may be MultiLineString; iterate over each component.
         if geom.geom_type == "LineString":
             parts = [geom]
         elif geom.geom_type == "MultiLineString":
@@ -172,5 +161,5 @@ def get_coastline_index(refresh: bool = False) -> CoastlineIndex:
 
 
 def distance_to_shore(longitudes, latitudes, *, refresh: bool = False) -> np.ndarray:
-    """Convenience: distance in km from each (lon, lat) to nearest coast."""
+    """Distance in km from each (lon, lat) to the nearest coast."""
     return get_coastline_index(refresh=refresh).distance_km(longitudes, latitudes)

@@ -1,20 +1,10 @@
 # -*- coding: utf-8 -*-
-"""User-defined exogenous constraints for the inverse optimisation.
+"""Caps on plant size set by the user (budget, grid capacity, etc.).
 
-Without an exogenous cap from the user, the OTEC LCOE function is
-monotonically decreasing in ``p_gross`` over any plausible range
-(economies of scale dominate; OTEX's internal physics doesn't impose
-a hard upper limit). The "optimum" therefore degenerates to the
-upper box bound and the optimiser is reduced to a box-bound oracle.
-
-To get a genuine *interior* optimum, the decision-maker must specify
-what limits *their* plant size — budget, footprint, grid take-off
-capacity, etc. Every field of :class:`UserConstraints` is optional;
-the user enables only the ones that apply to their case study.
-
-Each constraint is encoded as a **normalised** violation
-``(value − limit) / limit`` so the penalty weights work uniformly
-across wildly different units (MWh, USD, kW).
+LCOE falls monotonically with plant size over the plausible range, so
+without a cap the optimum is the largest plant the bounds allow. Each
+cap gives a normalised violation ``(value - limit) / limit``, so one
+penalty weight fits all units (MWh, USD, kW).
 """
 
 from __future__ import annotations
@@ -22,19 +12,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-import numpy as np
 
 from .evaluator import DesignResult, SiteContext
 
 
 @dataclass
 class UserConstraints:
-    """Optional exogenous caps imposed by the decision-maker.
+    """Optional caps imposed by the decision-maker; ``None`` disables one.
 
-    Leave any field as ``None`` to disable that constraint. At least
-    one constraint should be active for the inverse optimisation to
-    yield an interior optimum in ``p_gross``; otherwise the solver
-    walks to the upper box bound.
+    Without any active cap the solver goes to the largest plant the
+    bounds allow.
     """
 
     # Energetic
@@ -65,10 +52,7 @@ class UserConstraints:
         return names
 
 
-# Penalty weights are uniform across user constraints because they
-# all return *normalised* violations (dimensionless). A 1.0
-# normalised violation (i.e. value = 2 × limit) therefore incurs the
-# same penalty cost regardless of which constraint is active.
+# One weight for every user cap, since their violations are normalised.
 USER_CONSTRAINT_DEFAULT_WEIGHT = 1.0e4
 
 
@@ -85,9 +69,8 @@ def evaluate_user_constraints(
     if not user.any_active:
         return {}
 
-    # AEP in MWh: |p_net| (kW) * availability * hours_per_year / 1000
     availability = float(site.inputs_template.get('availability_factor', 0.914))
-    # Use 8760 as the canonical hours-per-year for the LCOE calc consistency.
+    # 8760 h/yr, as in the nominal LCOE.
     aep_MWh = abs(result.p_net) * availability * 8760.0 / 1000.0
     capex_MUSD = result.capex_total / 1.0e6
     p_net_MW = abs(result.p_net) / 1000.0

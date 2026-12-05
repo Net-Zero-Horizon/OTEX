@@ -146,13 +146,13 @@ Instead of triggering downloads from inside a regional run, you can build a
 flat enriched CSV once and inspect it:
 
 ```bash
-python scripts/build_siting_layers.py --mpa-buffer 5 --ais-buffer 5
+python scripts/build_siting_layers.py Jamaica --mpa-buffer 5 --ais-buffer 5
 ```
 
-Output: `otex/data/CMEMS_points_with_siting.csv` containing the standard
-columns plus `in_mpa_strict`, `ais_density_pct`, `pga_475`, and
-`cyclone_freq_per_yr`. Subset with `--layers wdpa pga` to skip the heavier
-ones.
+Output: `sites_Jamaica_siting.csv` (or the path given with `--output`)
+containing the site columns of `build_sites` plus `in_mpa_strict`,
+`ais_density_pct`, `pga_475`, and `cyclone_freq_per_yr`. Subset with
+`--layers wdpa pga` to skip the heavier ones.
 
 ## Caveats
 
