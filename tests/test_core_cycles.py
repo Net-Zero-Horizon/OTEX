@@ -41,8 +41,7 @@ class TestGetThermodynamicCycle:
 ])
 def test_rankine_closed_against_coolprop(fluid, coolprop_name):
     """Pump and turbine work of each fluid match a direct CoolProp calculation."""
-    from CoolProp.CoolProp import PropsSI
-
+    PropsSI = pytest.importorskip('CoolProp.CoolProp').PropsSI
     from otex.config import parameters_and_constants
 
     inputs = parameters_and_constants(fluid_type=fluid)
