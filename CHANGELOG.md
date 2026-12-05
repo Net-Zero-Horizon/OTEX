@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-05
+
 ### Added
 - **Verification and validation** (``docs/validation.md``). OTEX is now
   compared with measurements instead of other models:
@@ -38,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the changes listed here. ``NOTICE`` and the file headers say what
   OTEX keeps from pyOTEC: its plant workflow, its off-design operating
   rule, its cost model (Langer & Blok 2023, now cited in
-  ``cost_schemes``) and its processing of the CMEMS data.
+  ``cost_schemes``) and its processing of the CMEMS data. The README no
+  longer presents OTEX as built on pyOTEC.
 - **Seawater pipes have their own module, ``otex.plant.pipes``, and
   run at the velocity of lowest LCOE.** ``otec_sizing`` searches each
   pipe velocity between 0.1 m/s and the fastest one within
@@ -1316,7 +1319,8 @@ pip install SALib>=1.4.0
 
 ---
 
-[Unreleased]: https://github.com/Net-Zero-Horizon/OTEX/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Net-Zero-Horizon/OTEX/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.6.5
 [0.6.0]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.6.0
 [0.5.3]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.5.3
 [0.5.2]: https://github.com/Net-Zero-Horizon/OTEX/releases/tag/v0.5.2
