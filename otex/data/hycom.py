@@ -42,6 +42,19 @@ def get_nearest_hycom_depth(target_depth: float) -> float:
     return min(HYCOM_DEPTHS, key=lambda d: abs(d - target_depth))
 
 
+def hycom_levels_around(depth: float) -> list:
+    """The HYCOM levels on both sides of ``depth`` [m], or the one level at it,
+    from which :func:`otex.data.cmems.data_processing` interpolates."""
+    from .cmems import _LEVEL_TOLERANCE
+    levels = np.asarray(HYCOM_DEPTHS)
+    at = np.flatnonzero(np.abs(levels - depth) <= _LEVEL_TOLERANCE * depth)
+    if at.size:
+        return [float(levels[at[0]])]
+    if not levels[0] < depth < levels[-1]:
+        raise ValueError(f"{depth} m is outside the HYCOM levels ({levels[0]}-{levels[-1]} m)")
+    return [float(levels[levels < depth].max()), float(levels[levels > depth].min())]
+
+
 def get_hycom_experiment(year: int) -> dict:
     """Select the appropriate HYCOM experiment for *year*.
 
@@ -72,8 +85,9 @@ def download_data(cost_level, inputs, studied_region, new_path):
     Drop-in replacement for :func:`otex.data.cmems.download_data`: same
     signature, same file names (``T_<depth>m_<year>_<region>_<part>.nc``)
     and CMEMS variable and dimension names (``thetao``, ``latitude``,
-    ``longitude``, ``depth``, ``time``). Each depth is snapped to the
-    nearest HYCOM level. Files are tagged ``otex_data_source = 'HYCOM'``.
+    ``longitude``, ``depth``, ``time``). Each file holds the HYCOM levels
+    on both sides of its inlet depth (:func:`hycom_levels_around`). Files
+    are tagged ``otex_data_source = 'HYCOM'``.
 
     Parameters
     ----------
@@ -123,10 +137,9 @@ def download_data(cost_level, inputs, studied_region, new_path):
     files: list[str] = []
 
     for depth in [depth_WW, depth_CW]:
-        nearest = get_nearest_hycom_depth(depth)
+        levels = hycom_levels_around(depth)
         print(
-            f"    [HYCOM download] Requested depth {depth}m → "
-            f"nearest HYCOM level {nearest}m",
+            f"    [HYCOM download] Requested depth {depth}m → HYCOM levels {levels} m",
             flush=True,
         )
 
@@ -179,17 +192,28 @@ def download_data(cost_level, inputs, studied_region, new_path):
                         # window, so check both. Outside the try above so a
                         # mismatch raises instead of the file being deleted.
                         from otex.data.cache_validation import validate_cached_file
+                        from otex.data.cmems import _brackets
                         validate_cached_file(filepath, "HYCOM", north, south, west, east)
+                        with netCDF4.Dataset(filepath, "r") as cached:
+                            cached_levels = np.asarray(cached.variables["depth"][:], dtype=np.float64)
+                        if _brackets(cached_levels, depth):
+                            print(
+                                f"    [HYCOM download] {filename} already exists and is valid.",
+                                flush=True,
+                            )
+                            continue
+                        # Files of earlier versions hold only the level nearest the inlet.
                         print(
-                            f"    [HYCOM download] {filename} already exists and is valid.",
+                            f"    [HYCOM download] {filename} holds the levels {cached_levels} m, "
+                            f"not both sides of {depth} m: downloading it again.",
                             flush=True,
                         )
-                        continue
+                        os.remove(filepath)
 
                 start_time = _time()
                 print(
                     f"    [HYCOM download] Downloading {filename} "
-                    f"(depth={nearest}m, part {part + 1}/{parts})...",
+                    f"(depths={levels} m, part {part + 1}/{parts})...",
                     flush=True,
                 )
 
@@ -212,7 +236,7 @@ def download_data(cost_level, inputs, studied_region, new_path):
                 ds = xr.open_dataset(opendap_url, decode_times=False)
 
                 try:
-                    ds_depth = ds.sel(depth=nearest, method="nearest")
+                    ds_depth = ds.sel(depth=levels, method="nearest")
 
                     ds_time = ds_depth.sel(
                         time=slice(hours_start, hours_end),
@@ -237,8 +261,7 @@ def download_data(cost_level, inputs, studied_region, new_path):
 
                     temp = ds_sub["water_temp"].load()
 
-                    # CMEMS layout: thetao(time, depth, latitude, longitude),
-                    # depth a length-1 dimension.
+                    # CMEMS layout: thetao(time, depth, latitude, longitude).
                     out_ds = xr.Dataset(
                         {
                             "thetao": xr.DataArray(
@@ -254,7 +277,7 @@ def download_data(cost_level, inputs, studied_region, new_path):
                                 ds_sub["time"].values,
                                 {"units": f"hours since {experiment['time_origin']}"},
                             ),
-                            "depth": ("depth", [nearest]),
+                            "depth": ("depth", levels),
                             "latitude": ("latitude", ds_sub["lat"].values),
                             "longitude": (
                                 "longitude",

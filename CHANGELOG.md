@@ -16,8 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (separator), and the page collects measured heat-exchanger U and seawater
   losses next to OTEX's defaults. The separator of the Saga plant delivered
   10-20 % less vapour than the phase equilibrium OTEX assumes.
+- ``otex-regional --installation onshore`` runs plants on the coast from
+  the command line.
 
 ### Changed
+- **The modules derived from pyOTEC are rewritten** (sizing, off-design
+  regulation and operation, the off-design analysis, costs, CMEMS
+  processing). Plants, operation and costs are identical to 1e-9 except
+  for the changes listed here. ``NOTICE`` and the file headers say what
+  OTEX keeps from pyOTEC: its plant workflow, its off-design operating
+  rule, its cost model (Langer & Blok 2023, now cited in
+  ``cost_schemes``) and its processing of the CMEMS data.
 - **Seawater pipes have their own module, ``otex.plant.pipes``, and
   run at the velocity of lowest LCOE.** ``otec_sizing`` searches each
   pipe velocity between 0.1 m/s and the fastest one within
@@ -78,11 +87,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With the default 0.5 %/yr degradation a single-year LCOE rises by
   about 4 %. ``lcoe_crf`` keeps the single-rate formula, which regional
   multi-year runs report as ``LCOE_legacy``.
-- **The hybrid cycle is a closed Rankine cycle plus a flash stage** worth
-  ``hybrid_secondary_boost`` of the main turbine, with its vacuum pump.
-  ``RankineHybridCycle`` and ``RankineOpenCycle`` compute the same flows,
-  pump powers and duties as the plant model; ``Q_cond`` of the
-  absorption cycles is negative like that of the others.
+- **The hybrid cycle's flash stage is an open cycle on the seawater
+  leaving the closed loop** (``otex.plant.flash``) instead of a fixed 10 %
+  of the main turbine. The warm water from the evaporator flashes, the
+  steam drives a second turbine and condenses on the cold water from the
+  closed-loop condenser; at design the stage cools the warm water by the
+  amount that gives its turbine the most power. Its flash chamber and
+  condenser are sized like the open cycle's and paid for, with the second
+  turbine; each seawater stream crosses two exchangers (twice ``K_L``);
+  off-design the stage follows the regulation rule of the closed loop.
+  The water leaving the closed loop at 24 / 8 °C still drives about 0.6
+  of the main turbine's power: a 100 MW hybrid at 27 / 5 °C, 20 km
+  offshore, goes from 86.1 to 119.9 MW net, from 918 to 1246 M USD and
+  from 18.12 to 17.67 ct/kWh. The plant dict and the operation results
+  report ``p_flash``, ``m_steam``, ``Q_flash``, ``Q_flash_cond``, and the
+  design ``T_flash_nom``, ``T_flash_cond_nom``, ``A_flash`` and
+  ``A_flash_cond``. ``RankineOpenCycle`` computes the same flows, pump
+  powers and duties as the plant model; ``Q_cond`` of the absorption
+  cycles is negative like that of the others.
+- **HDPE pipes weigh 960 kg/m³** (black PE100 / PE4710: ASTM D3350
+  density cell 4 with carbon black) instead of the 995 of pyOTEC. Low-cost
+  pipe CAPEX falls 3.5 %; a 100 MW plant at 27 / 5 °C, 20 km offshore,
+  from 20.34 to 20.10 ct/kWh.
+- **CMEMS and HYCOM temperatures are interpolated to the inlet depth**
+  between the model levels above and below it, instead of taken from the
+  nearest level (GLORYS12 levels are up to 25 % apart, HYCOM's up to
+  250 m). The default inlets, 21.6 and 1062.4 m, are GLORYS12 levels and
+  do not change. Cached downloads with a single level are downloaded
+  again.
+- **Spikes in the CMEMS series are removed with a Hampel filter** (centred
+  31-step median, 3 scaled MADs, at least 0.1 K). The old filter dropped
+  everything beyond the annual quartiles by three 30-step IQRs, which is
+  the seasonal extremes: 17 % of daily and 33 % of hourly values, filled
+  in about 0.4 K short of the extremes.
+- **``off_design_analysis`` stores its time series unrounded**, with the
+  timestamps as index; they were rounded to 0.01, which left two digits
+  of the net efficiency.
 - **The polynomial ammonia liquid density** is refitted to CoolProp
   (within 0.15 kg/m³ from -10 to 50 °C).
 - **Sobol samples come from ``SALib.sample.sobol``**, seeded with
@@ -102,6 +142,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   experiment.
 - **Uncertainty runs** kept the default CRF when the discount rate was
   sampled.
+- **``Configuration`` of ``off_design_analysis``** assumed three
+  warm-water candidates; it now numbers any number of them.
+- **The processed temperature cache was named after the model level of
+  the download** while ``run_regional_analysis`` looked it up by the inlet
+  depth. Where the two differ, as in every HYCOM run (20 m for the 21.6 m
+  inlet), the cache was never found and the data processed again.
 - **The closed and hybrid Rankine cycles pumped every working fluid with
   the density of ammonia** (``rho_NH3``, 625 kg/m3). The pump now takes
   the fluid's own condensate: R134a and R245fa pumped twice the work they
@@ -135,6 +181,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Rankine NH3 (paper 3.77 %) and 4.76 % for Kalina (paper 3.58 %).
 - The global and Cuba case-study scripts, which belong to the studies
   rather than to the tool.
+- ``hybrid_secondary_boost`` and ``secondary_power_factor`` (see the
+  hybrid cycle above), and the sizing helpers ``ammonia_pump_sizing``,
+  ``evaporator_sizing``, ``condenser_sizing``, ``glide_evaporator_sizing``
+  and ``glide_condenser_sizing``, replaced by ``heat_exchanger_sizing``.
 
 ## [0.6.0] - 2026-12-03
 

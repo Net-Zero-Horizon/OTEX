@@ -7,19 +7,18 @@
 #
 # Portions of this file derive from pyOTEC by Jannis K. A. Langer
 # (TU Delft), originally distributed under the EUPL-1.2. See NOTICE.
+# Original pyOTEC header: Created on Mon Feb 27 10:04:43 2023, @author: jkalanger
 """
-Created on Mon Feb 27 10:04:43 2023
-
-@author: jkalanger
+Hourly operation of sized OTEC plants under varying seawater temperatures.
 """
 
 import numpy as np
-from .utils import (enthalpies_entropies, working_fluid_pump_power, secondary_power_factor,
-                    vacuum_pump_power, _mixture_cycle)
+from .utils import enthalpies_entropies, working_fluid_pump_power, vacuum_pump_power, pipe_inputs, _mixture_cycle
 from ..economics.costs import lcoe_time_series
 from .components import pressure_regulation, mixture_state_regulation, heat_exchanger_regulation
 from .pipes import density_head, pipe_lengths, seawater_pipes_operation
 from .heat_exchangers import Profile
+from .flash import flash_stage_operation
 
 def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=None):
     """Hourly (or daily) operation of sized plants under varying seawater temperatures.
@@ -54,22 +53,30 @@ def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=N
     p_pump_NH3_ts = working_fluid_pump_power(m_NH3_ts,enthalpies_ts)/inputs['eff_pump_NH3_mech']
     p_gross_ts = m_NH3_ts*(enthalpies_ts['h_4']-enthalpies_ts['h_3'])
 
+    # Rankine hybrid: the seawater leaving the closed loop runs the flash stage.
+    T_WW_out_ts,T_CW_out_ts = flows['T_WW_out'],flows['T_CW_out']
+    flash = None
+    if 'A_flash' in otec_plant_nom:
+        flash = flash_stage_operation(otec_plant_nom,T_WW_out_ts,T_CW_out_ts,m_WW_ts,m_CW_ts,inputs)
+        T_WW_out_ts,T_CW_out_ts = flash['T_WW_out'],flash['T_CW_out']
+    p_flash_ts = flash['p_flash'] if flash else 0.0
+
     length_WW,length_CW = pipe_lengths(inputs)
-    head_WW_ts = density_head(T_WW_profiles,flows['T_WW_out'],T_WW_profiles,
+    piping = pipe_inputs(inputs)
+    head_WW_ts = density_head(T_WW_profiles,T_WW_out_ts,T_WW_profiles,
                               inputs['length_WW_inlet'],inputs['length_WW_outlet'])
-    head_CW_ts = density_head(T_CW_profiles,flows['T_CW_out'],T_WW_profiles,
+    head_CW_ts = density_head(T_CW_profiles,T_CW_out_ts,T_WW_profiles,
                               inputs['length_CW_inlet'],inputs['length_CW_outlet'])
     p_drop_WW_ts,p_pump_WW_ts = seawater_pipes_operation(m_WW_ts,T_WW_profiles,inputs['rho_WW'],length_WW,
                                                          otec_plant_nom['A_pipes_WW'],otec_plant_nom['d_pipes_WW'],
-                                                         otec_plant_nom['m_WW_nom'],inputs,head_WW_ts)
+                                                         otec_plant_nom['m_WW_nom'],piping,head_WW_ts)
     p_drop_CW_ts,p_pump_CW_ts = seawater_pipes_operation(m_CW_ts,T_CW_profiles,inputs['rho_CW'],length_CW,
                                                          otec_plant_nom['A_pipes_CW'],otec_plant_nom['d_pipes_CW'],
-                                                         otec_plant_nom['m_CW_nom'],inputs,head_CW_ts)
-    
-    p_pump_total_ts = p_pump_NH3_ts + p_pump_WW_ts + p_pump_CW_ts + vacuum_pump_power(p_gross_ts,enthalpies_ts,inputs)
+                                                         otec_plant_nom['m_CW_nom'],piping,head_CW_ts)
 
-    # The hybrid's flash-steam turbine runs off-design too (as in sizing).
-    p_net_ts = (p_gross_ts*secondary_power_factor(enthalpies_ts,inputs)*inputs['eff_turb_el']*inputs['eff_turb_mech'] + p_pump_total_ts)*inputs['eff_trans']
+    p_vacuum_ts = vacuum_pump_power(p_flash_ts if flash else p_gross_ts,enthalpies_ts,inputs)
+    p_pump_total_ts = p_pump_NH3_ts + p_pump_WW_ts + p_pump_CW_ts + p_vacuum_ts
+    p_net_ts = ((p_gross_ts+p_flash_ts)*inputs['eff_turb_el']*inputs['eff_turb_mech'] + p_pump_total_ts)*inputs['eff_trans']
 
     # A plant that cannot deliver net power in an hour stops: zero output and
     # flows, so the mean behind the LCOE counts the hour instead of skipping it.
@@ -81,11 +88,12 @@ def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=N
     p_pump_NH3_ts,p_pump_WW_ts,p_pump_CW_ts = stop(p_pump_NH3_ts),stop(p_pump_WW_ts),stop(p_pump_CW_ts)
     m_NH3_ts,m_WW_ts,m_CW_ts = stop(m_NH3_ts),stop(m_WW_ts),stop(m_CW_ts)
     Q_evap_ts,Q_cond_ts = stop(flows['Q_evap']),stop(flows['Q_cond'])
-    T_WW_out_ts = np.where(stopped,T_WW_profiles,flows['T_WW_out'])
-    T_CW_out_ts = np.where(stopped,T_CW_profiles,flows['T_CW_out'])
+    T_WW_out_ts = np.where(stopped,T_WW_profiles,T_WW_out_ts)
+    T_CW_out_ts = np.where(stopped,T_CW_profiles,T_CW_out_ts)
+    Q_warm_ts = Q_evap_ts + (stop(flash['Q_flash']) if flash else 0.0)
 
     with np.errstate(divide='ignore',invalid='ignore'):
-        eff_net_ts = np.where(stopped,np.nan,-p_net_ts/Q_evap_ts)
+        eff_net_ts = np.where(stopped,np.nan,-p_net_ts/Q_warm_ts)
 
     LCOE_ts = lcoe_time_series(otec_plant_nom,inputs,p_net_ts,timestamp)
     
@@ -113,6 +121,10 @@ def otec_operation(otec_plant_nom,T_WW_profiles,T_CW_profiles,inputs,timestamp=N
         
         'LCOE' : LCOE_ts
         }
+    if flash:
+        # Flash stage of the hybrid: turbine power, steam flow and duties.
+        for key in ('p_flash','m_steam','Q_flash','Q_flash_cond'):
+            otec_plant_ts[key] = stop(flash[key])
 
     return otec_plant_ts
         

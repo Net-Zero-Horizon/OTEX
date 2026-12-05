@@ -2,7 +2,11 @@
 """
 Cost scheme definitions for OTEX.
 
-Provides the CostScheme dataclass and built-in schemes (LOW_COST, HIGH_COST).
+Provides the CostScheme dataclass and built-in schemes (LOW_COST, HIGH_COST):
+the low- and high-cost cases of Langer & Blok (2023), The global
+techno-economic potential of floating, closed-cycle ocean thermal energy
+conversion, J. Ocean Eng. Mar. Energy, doi:10.1007/s40722-023-00301-1.
+
 Users can define custom schemes or derive them from built-in ones:
 
     from otex.economics import CostScheme, LOW_COST
@@ -74,7 +78,7 @@ class CostScheme:
         Annual OPEX as a fraction of total CAPEX [-].
     pipe_density : float
         Pipe material density [kg/m³]. Used to determine pipe mass.
-        Default 995 kg/m³ corresponds to HDPE; 1016 kg/m³ to FRP sandwich.
+        Default 960 kg/m³ corresponds to HDPE; 1016 kg/m³ to FRP sandwich.
     """
 
     # Turbine [$/kW]
@@ -113,7 +117,7 @@ class CostScheme:
     opex_fraction: float = 0.03
 
     # Pipe material density [kg/m³]
-    pipe_density: float = 995.0  # HDPE by default
+    pipe_density: float = 960.0  # HDPE by default
 
 
 LOW_COST = CostScheme(
@@ -136,7 +140,7 @@ LOW_COST = CostScheme(
     controls_exp=0.70,
     capex_extra_fraction=0.05,
     opex_fraction=0.03,
-    pipe_density=995.0,   # HDPE
+    pipe_density=960.0,   # HDPE
 )
 
 HIGH_COST = CostScheme(

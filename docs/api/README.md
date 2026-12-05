@@ -103,7 +103,7 @@ Thermodynamic cycles and working fluids.
 Available cycles:
 - `RankineClosedCycle` - Closed-loop Rankine with organic fluid
 - `RankineOpenCycle` - Flash evaporation of seawater
-- `RankineHybridCycle` - Combined closed/open cycle
+- `RankineHybridCycle` - Closed cycle, then a flash stage on the seawater it leaves (`otex.plant.flash`)
 - `KalinaCycle` - Ammonia-water mixture (separator, regenerator, absorber)
 - `UeharaCycle` - Kalina loop with vapour extracted between two turbine
   stages into a feed heater
@@ -269,7 +269,7 @@ class CostScheme:
     opex_fraction: float = 0.03          # annual fraction of total CAPEX
 
     # Pipe material density [kg/m³]
-    pipe_density: float = 995.0          # HDPE by default (995); FRP = 1016
+    pipe_density: float = 960.0          # HDPE by default (960); FRP = 1016
 ```
 
 Parametric cost scheme for OTEC plant economic analysis. All monetary values are in USD (2021).

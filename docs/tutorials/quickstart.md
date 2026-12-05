@@ -172,7 +172,7 @@ The built-in schemes differ primarily in their reference coefficients and contin
 | `pipes_coeff` [$/kg] | 9.0 | 30.1 |
 | `capex_extra_fraction` | 5 % | 20 % |
 | `opex_fraction` | 3 %/yr | 5 %/yr |
-| Pipe material | HDPE (995 kg/m³) | FRP (1016 kg/m³) |
+| Pipe material | HDPE (960 kg/m³) | FRP (1016 kg/m³) |
 
 See [`otex.economics.CostScheme`](../api/README.md#costscheme) for a full list of fields.
 

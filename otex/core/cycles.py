@@ -169,11 +169,11 @@ class RankineOpenCycle(ThermodynamicCycle):
     """
     Open Rankine cycle (flash steam): the seawater is the working fluid.
 
-    Simplified model. Assumes:
-    - Flash evaporation of warm seawater under vacuum
-    - Steam expansion through turbine
-    - Surface condensation with cold seawater
-    - Simplified water/steam properties
+    The warm seawater flashes under vacuum, the steam expands through the
+    turbine and condenses on a surface cooled by the cold seawater. Water
+    and steam properties are linear fits (see :meth:`calculate_cycle_states`):
+    between 4 and 30 degC the isentropic drop is within 0.1 % of IAPWS-95,
+    and the drop per unit of latent heat within 0.01 %.
     """
 
     # Vacuum-system power over steam-turbine power: the gases of the warm
@@ -1048,27 +1048,20 @@ class UeharaCycle(_AbsorptionCycle):
 
 class RankineHybridCycle(RankineClosedCycle):
     """
-    Closed Rankine cycle with a flash-steam turbine on the warm-water outlet.
+    Closed Rankine cycle followed by a flash-steam stage on the same seawater.
 
     The closed loop is that of :class:`RankineClosedCycle` at the main-turbine
-    power. The flash turbine adds ``inputs['hybrid_secondary_boost']`` of
-    that power to the electric output, and its vacuum system draws
+    power; its methods describe that loop. The seawater leaving it runs an
+    open cycle (:class:`RankineOpenCycle` states) with a second turbine,
+    sized and operated by :mod:`otex.plant.flash`. Its vacuum system draws
     ``inputs['vacuum_pump_factor']`` of the flash-turbine power.
     """
 
-    # Flash-turbine power over main-turbine power.
-    secondary_boost = 0.10
     # Vacuum-system power over flash-turbine power, as in the open cycle.
     vacuum_pump_factor = RankineOpenCycle.vacuum_pump_factor
 
     def __init__(self, working_fluid):
         ThermodynamicCycle.__init__(self, 'Rankine Hybrid (Open-Closed)', working_fluid)
-
-    def calculate_pump_power(self, m_fluid, states, inputs):
-        """Working-fluid pump and vacuum-system power [kW, positive] for a closed-loop flow ``m_fluid``."""
-        p_flash = inputs.get('hybrid_secondary_boost', self.secondary_boost) * m_fluid * (states['h_3'] - states['h_4'])
-        p_vacuum = inputs.get('vacuum_pump_factor', self.vacuum_pump_factor) * p_flash
-        return super().calculate_pump_power(m_fluid, states, inputs) + p_vacuum
 
 
 def get_thermodynamic_cycle(cycle_type='rankine_closed', working_fluid=None, **kwargs):

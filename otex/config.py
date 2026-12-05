@@ -34,7 +34,9 @@ class PhysicalProperties:
 
     # Pipe materials
     roughness_pipe: float = 1.5e-6      # m - Pipe roughness, PE pipe (PPI Handbook of Polyethylene Pipe)
-    rho_pipe_hdpe: float = 995.0        # kg/m³ - HDPE pipe density
+    # Black PE100 / PE4710 pipe: base resin of ASTM D3350 density cell 4
+    # (0.948-0.955 g/cm³) with about 2 % carbon black.
+    rho_pipe_hdpe: float = 960.0        # kg/m³ - HDPE pipe density
     rho_pipe_frp: float = 1016.0        # kg/m³ - FRP sandwich pipe density
 
 
@@ -97,10 +99,6 @@ class Efficiencies:
     # inputs['eff_trans'] per site from the distance to shore; set it before
     # otec_sizing, which applies it to p_net_nom.
     transmission: float = 1.0
-
-    # Rankine hybrid only: output of the flash-steam turbine as a fraction of
-    # the main turbine's (plant.utils.secondary_power_factor).
-    hybrid_secondary_boost: float = 0.10
 
 
 @dataclass
@@ -473,7 +471,6 @@ class OTEXConfig:
             'eff_turb_el': self.efficiencies.turbine_electrical,
             'eff_turb_mech': self.efficiencies.turbine_mechanical,
             'eff_trans': self.efficiencies.transmission,
-            'hybrid_secondary_boost': self.efficiencies.hybrid_secondary_boost,
             'eff_sw_pump_hyd': self.efficiencies.sw_pump_hydraulic,
             'eff_sw_pump_el': self.efficiencies.sw_pump_electrical,
 

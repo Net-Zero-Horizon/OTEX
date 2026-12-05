@@ -7,10 +7,10 @@
 #
 # Portions of this file derive from pyOTEC by Jannis K. A. Langer
 # (TU Delft), originally distributed under the EUPL-1.2. See NOTICE.
+# Original pyOTEC header: Created on Thu Feb 23 08:49:22 2023, @author: jkalanger
 """
-Created on Thu Feb 23 08:49:22 2023
-
-@author: jkalanger
+Choice of the design of each site: the seawater temperature drops of lowest
+LCOE at design, and the design temperatures of lowest LCOE in operation.
 """
 
 import numpy as np
@@ -164,100 +164,67 @@ def on_design_analysis(T_WW_in,T_CW_in,inputs,cost_level='low_cost'):
     
     return otec_plant_nominal_lowest_lcoe,all_CAPEX_OPEX
 
-def off_design_analysis(T_WW_design,T_CW_design,T_WW_profiles,T_CW_profiles,inputs,coordinates,timestamp,studied_region,new_path,cost_level='low_cost',verbose=False):
+def _per_site(candidates,best):
+    """The values of candidate ``best[site]`` for each site.
 
+    Values whose last axis runs over the sites are taken site by site.
+    A value shared by all sites is that of the chosen candidate, or one
+    value per site if the sites chose different candidates.
+    """
+    chosen = {}
+    for key,first in candidates[0].items():
+        stacked = np.stack([np.asarray(c[key]) for c in candidates])
+        if stacked.ndim > 1 and stacked.shape[-1] == best.size:
+            index = best.reshape((1,)*(stacked.ndim-1) + (-1,))
+            chosen[key] = np.take_along_axis(stacked,index,axis=0)[0]
+        elif np.all(best == best[0]):
+            chosen[key] = candidates[best[0]][key]
+        else:
+            chosen[key] = stacked[best]
+    return chosen
+
+def off_design_analysis(T_WW_design,T_CW_design,T_WW_profiles,T_CW_profiles,inputs,coordinates,timestamp,studied_region,new_path,cost_level='low_cost',verbose=False):
+    """Plant of the lowest LCOE in operation at each site, over candidate design temperatures.
+
+    ``T_WW_design`` and ``T_CW_design`` [°C] hold the candidate design
+    inlet temperatures along their first axis, and the sites along the
+    second if they differ by site (:func:`otex.data.cmems.data_processing`
+    gives the coldest, median and warmest warm water and the warmest,
+    median and coldest cold water). Every pair is designed with
+    :func:`on_design_analysis` and operated over the profiles with
+    :func:`otec_operation`; each site keeps the plant of lowest LCOE, whose
+    pair is ``Configuration`` = 1 + index_WW + n_WW * index_CW.
+
+    Writes every value of the chosen plants, one column per site, to
+    ``Time_series_data_*.h5`` in ``new_path`` (a directory ending in a
+    separator); series over time are indexed by ``timestamp``.
+
+    Returns the chosen plants and, per pair, the cost breakdown of
+    :func:`capex_opex_lcoe`.
+    """
     if verbose:
         print('\n++ Initiate off-design analysis ++\n')
 
-    T_WW_design_arr = np.atleast_1d(T_WW_design)
-    T_CW_design_arr = np.atleast_1d(T_CW_design)
+    if np.size(T_WW_design) == 0 or np.size(T_CW_design) == 0:
+        raise ValueError(f"No design temperatures: T_WW_design has {np.size(T_WW_design)} elements, "
+                         f"T_CW_design has {np.size(T_CW_design)}.")
 
-    if T_WW_design_arr.size == 0 or T_CW_design_arr.size == 0:
-        error_msg = (f"Cannot perform off-design analysis: "
-                    f"T_WW_design has {T_WW_design_arr.size} elements, "
-                    f"T_CW_design has {T_CW_design_arr.size} elements. "
-                    f"At least one temperature dataset is empty after data processing. "
-                    f"This should have been caught earlier in the pipeline.")
-        print(f"ERROR: {error_msg}")
-        raise ValueError(error_msg)
-
-    results_matrix = {}
-    
-    if T_WW_design.ndim == 1:
-        lcoe_matrix = np.empty((len(T_WW_design),len(T_CW_design)),dtype=np.float64) 
-    else:    
-        lcoe_matrix = np.empty((len(T_WW_design),len(T_CW_design),np.shape(T_WW_profiles)[1]),dtype=np.float64)
-    
+    candidates = []
     CAPEX_OPEX_for_comparison = []
-    for index_cw, t_cw_design in enumerate(T_CW_design):
-        for index_ww, t_ww_design in enumerate(T_WW_design):
-
-            otec_plant_nominal_lowest_lcoe, all_CAPEX_OPEX = on_design_analysis(
-                t_ww_design, t_cw_design, inputs, cost_level
-            )
-            otec_plant_off_design = otec_operation(
-                otec_plant_nominal_lowest_lcoe, T_WW_profiles, T_CW_profiles, inputs, timestamp
-            )
-            otec_plant_off_design.update(otec_plant_nominal_lowest_lcoe)
-
-            results_matrix[index_ww + index_cw * 3 + 1] = otec_plant_off_design
-
-            if T_WW_design.ndim == 1:
-                lcoe_matrix[index_cw][index_ww] = otec_plant_off_design['LCOE']
-            else:
-                lcoe_matrix[index_cw][index_ww][:] = otec_plant_off_design['LCOE']
-
+    for t_cw_design in T_CW_design:
+        for t_ww_design in T_WW_design:
+            plant,all_CAPEX_OPEX = on_design_analysis(t_ww_design,t_cw_design,inputs,cost_level)
+            operation = otec_operation(plant,T_WW_profiles,T_CW_profiles,inputs,timestamp)
+            operation.update(plant)
+            candidates.append(operation)
             CAPEX_OPEX_for_comparison.append([all_CAPEX_OPEX])
-    
-    lcoe_matrix = np.nan_to_num(lcoe_matrix,nan=10000) # replace NaN with unreasonably high value
-              
-    index_CW_lowest_LCOE = np.argmin(np.min(lcoe_matrix,axis=1),axis=0)
-    index_WW_lowest_LCOE = np.argmin(np.min(lcoe_matrix,axis=0),axis=0)
-    
-    configuration_lowest_LCOE = (index_WW_lowest_LCOE + index_CW_lowest_LCOE*3 + 1).T
-    
-    if T_WW_design.ndim == 1:
-        otec_plant_lowest_lcoe = results_matrix[configuration_lowest_LCOE]
-    else:
 
-        # Start from configuration 1, the most common winner, and overwrite
-        # the sites where another configuration has the lowest LCOE.
-        otec_plant_lowest_lcoe = results_matrix[1]
-        
-        for index, plant in enumerate(index_WW_lowest_LCOE):
-            if configuration_lowest_LCOE[index] == 1:
-                continue
-            else:
-                for key in otec_plant_lowest_lcoe:
-                    source_value = results_matrix[configuration_lowest_LCOE[index]][key]
-                    dest_value = otec_plant_lowest_lcoe[key]
+    # A candidate without a plant (NaN) loses to any plant.
+    lcoe = np.stack([np.ravel(c['LCOE']) for c in candidates])
+    best = np.argmin(np.where(np.isnan(lcoe),np.inf,lcoe),axis=0)
+    otec_plant_lowest_lcoe = _per_site(candidates,best)
+    otec_plant_lowest_lcoe['Configuration'] = best + 1 if best.size > 1 or np.ndim(T_WW_design) > 1 else int(best[0] + 1)
 
-                    # Copy this site's value where the shapes allow it;
-                    # scalars shared by all sites keep configuration 1's value.
-                    if np.ndim(source_value) == 0:
-                        if np.ndim(dest_value) == 0:
-                            continue
-                        else:
-                            otec_plant_lowest_lcoe[key][index] = source_value
-                    elif np.ndim(source_value) == 1:
-                        if np.ndim(dest_value) == 0:
-                            continue
-                        else:
-                            otec_plant_lowest_lcoe[key][index] = source_value[index]
-                    else:
-                        if np.ndim(dest_value) < 2:
-                            continue
-                        else:
-                            otec_plant_lowest_lcoe[key][:,index] = source_value[:,index]
-        
-    otec_plant_lowest_lcoe['Configuration'] = configuration_lowest_LCOE
-    
-    net_power_df = pd.DataFrame(np.round(otec_plant_lowest_lcoe['p_net']/otec_plant_lowest_lcoe['p_gross_nom'],3))
-    net_power_df.columns = [str(val[0]) + '_' + str(val[1]) for idx,val in enumerate(coordinates)]
-
-    net_power_df['Time'] = timestamp
-    net_power_df = net_power_df.set_index('Time')
-    
     # Multi-year label (e.g. '2020-2022'), else the year of date_start.
     year_label = inputs.get('year_label') or inputs['date_start'][0:4]
     p_gross = inputs['p_gross']
@@ -268,42 +235,30 @@ def off_design_analysis(T_WW_design,T_CW_design,T_WW_profiles,T_CW_profiles,inpu
     installation_type = inputs.get('installation_type', 'unknown_installation')
 
     def sanitize_filename_component(s):
-        """Drop or replace characters unsafe in a file name.
-
-        Leaves path separators alone: use it on name parts, not on paths.
-        """
-        s = s.replace('(', '').replace(')', '')
-        s = s.replace(' ', '_')
-        s = s.replace(':', '_')
-        s = s.replace('*', '_')
-        s = s.replace('?', '_')
-        s = s.replace('"', '')
-        s = s.replace('<', '_')
-        s = s.replace('>', '_')
-        s = s.replace('|', '_')
+        """Drop or replace the characters unsafe in a file name (not the path separators)."""
+        for char in '()"':
+            s = s.replace(char,'')
+        for char in ' :*?<>|':
+            s = s.replace(char,'_')
         return s
 
-    cycle_safe = sanitize_filename_component(cycle_type)
-    fluid_safe = sanitize_filename_component(fluid_type)
+    config_str = '_'.join(sanitize_filename_component(s) for s in (cycle_type,fluid_type,installation_type))
     region_safe = sanitize_filename_component(studied_region)
-    install_safe = sanitize_filename_component(installation_type)
-
-    # new_path is a directory ending in a separator; it is not sanitized.
-    config_str = f"{cycle_safe}_{fluid_safe}_{install_safe}"
     filename = f'Time_series_data_{region_safe}_{config_str}_{year_label}_{-p_gross/1000}_MW_{cost_level}.h5'
     filepath = new_path + filename
 
+    columns = [f'{lon}_{lat}' for lon,lat in np.asarray(coordinates)[:,:2]]
     for key,value in otec_plant_lowest_lcoe.items():
-        # Scalars and 1-D values become one row.
-        value_array = np.asarray(value)
-        if value_array.ndim == 0:
-            value_array = value_array.reshape(1, 1)
-        elif value_array.ndim == 1:
-            value_array = value_array.reshape(1, -1)
-        df_to_write = pd.DataFrame(np.round(value_array, 2), columns=net_power_df.columns)
-        safe_hdf_write(df_to_write, filepath, key=f'{key}', mode='a')
+        # Scalars and values per site become one row.
+        value_array = np.asarray(value,dtype=np.float64)
+        if value_array.ndim < 2:
+            value_array = np.broadcast_to(value_array.reshape(1,-1),(1,len(columns)))
+        frame = pd.DataFrame(value_array,columns=columns)
+        if timestamp is not None and len(frame) == len(timestamp):
+            frame.index = timestamp
+        safe_hdf_write(frame,filepath,key=f'{key}',mode='a')
 
     if verbose:
         print('\nTime series data successfully exported as h5 file.\n\nEnd of script.')
-    
-    return otec_plant_lowest_lcoe, CAPEX_OPEX_for_comparison
+
+    return otec_plant_lowest_lcoe,CAPEX_OPEX_for_comparison

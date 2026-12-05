@@ -28,12 +28,15 @@ HYCOM_ATTRS = {'otex_data_source': 'HYCOM'}
 JAMAICA = dict(north=20.5222, south=15.7149, west=-80.3395, east=-74.2108)
 
 
-def write_nc(path, lat, lon, attrs):
+def write_nc(path, lat, lon, attrs, levels=None):
     with netCDF4.Dataset(str(path), 'w', format='NETCDF3_CLASSIC') as nc:
         nc.createDimension('latitude', len(lat))
         nc.createDimension('longitude', len(lon))
         nc.createVariable('latitude', 'f4', ('latitude',))[:] = lat
         nc.createVariable('longitude', 'f4', ('longitude',))[:] = lon
+        if levels is not None:
+            nc.createDimension('depth', len(levels))
+            nc.createVariable('depth', 'f4', ('depth',))[:] = levels
         nc.setncatts(attrs)
     return str(path)
 
@@ -44,9 +47,9 @@ def grid(low, high, step):
     return np.arange(first, high + 1e-9, step)
 
 
-def jamaica_file(path, attrs, step=1 / 12):
+def jamaica_file(path, attrs, step=1 / 12, levels=None):
     return write_nc(path, grid(JAMAICA['south'], JAMAICA['north'], step),
-                    grid(JAMAICA['west'], JAMAICA['east'], step), attrs)
+                    grid(JAMAICA['west'], JAMAICA['east'], step), attrs, levels)
 
 
 class TestDetectSource:
@@ -187,9 +190,29 @@ class TestDownloadersValidateExistingFiles:
         monkeypatch.setitem(sys.modules, 'copernicusmarine', stub)
         monkeypatch.setattr(cmems_mod, 'copernicusmarine', stub, raising=False)
 
-        for depth in ('22.0', '1062.0'):
-            jamaica_file(tmp_path / f'T_{depth}m_2020_Jamaica_1.nc', CMEMS_ATTRS)
+        for depth, levels in (('22.0', [18.4952, 21.5988]), ('1062.0', [1062.4402])):
+            jamaica_file(tmp_path / f'T_{depth}m_2020_Jamaica_1.nc', CMEMS_ATTRS, levels=levels)
         files = cmems_mod.download_data('low_cost', self.INPUTS, 'Jamaica',
                                         str(tmp_path) + os.sep)
         assert [os.path.basename(f) for f in files] == [
             'T_22.0m_2020_Jamaica_1.nc', 'T_1062.0m_2020_Jamaica_1.nc']
+
+    def test_cmems_downloads_again_a_file_of_the_nearest_level(self, tmp_path, monkeypatch):
+        """A cached file holding only the level nearest the inlet (earlier
+        versions) is replaced by the levels on both sides of it."""
+        import sys
+        import types
+        import otex.data.cmems as cmems_mod
+
+        requests = []
+        stub = types.SimpleNamespace(subset=lambda **kwargs: requests.append(kwargs))
+        monkeypatch.setitem(sys.modules, 'copernicusmarine', stub)
+        monkeypatch.setattr(cmems_mod, 'copernicusmarine', stub, raising=False)
+
+        inputs = {**self.INPUTS, 'length_CW_inlet': 1000.0}
+        jamaica_file(tmp_path / 'T_22.0m_2020_Jamaica_1.nc', CMEMS_ATTRS, levels=[21.5988])
+        stale = jamaica_file(tmp_path / 'T_1000.0m_2020_Jamaica_1.nc', CMEMS_ATTRS,
+                             levels=[1062.4402])
+        cmems_mod.download_data('low_cost', inputs, 'Jamaica', str(tmp_path) + os.sep)
+        assert not os.path.exists(stale)
+        assert [(r['minimum_depth'], r['maximum_depth']) for r in requests] == [(800.0, 1250.0)]

@@ -7,10 +7,12 @@
 #
 # Portions of this file derive from pyOTEC by Jannis K. A. Langer
 # (TU Delft), originally distributed under the EUPL-1.2. See NOTICE.
+# Original pyOTEC header: Created on Wed Feb 22 10:56:12 2023, @author: jkalanger
 """
-Created on Wed Feb 22 10:56:12 2023
+CAPEX, OPEX and LCOE of OTEC plants.
 
-@author: jkalanger
+The component costs follow the cost model of Langer & Blok (2023), whose
+coefficients are the cost schemes of :mod:`otex.economics.cost_schemes`.
 """
 
 import calendar
@@ -85,12 +87,16 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
         ValueError: an LCOE is zero or negative.
     """
 
-    p_gross = otec_plant_nom['p_gross_nom']
+    p_main = otec_plant_nom['p_gross_nom']
+    # The hybrid's flash stage: a second turbine, the flash chamber and the
+    # steam condenser.
+    p_flash = otec_plant_nom.get('p_flash_nom', 0.0)
+    p_gross = p_main + p_flash
     p_pump_total = otec_plant_nom['p_pump_total_nom']
     p_net = otec_plant_nom['p_net_nom']
 
-    A_evap = otec_plant_nom['A_evap']
-    A_cond = otec_plant_nom['A_cond']
+    A_evap = otec_plant_nom['A_evap'] + otec_plant_nom.get('A_flash', 0.0)
+    A_cond = otec_plant_nom['A_cond'] + otec_plant_nom.get('A_flash_cond', 0.0)
 
     m_pipes_WW = otec_plant_nom['m_pipes_WW']
     m_pipes_CW = otec_plant_nom['m_pipes_CW']
@@ -131,7 +137,15 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
 
     scheme = get_cost_scheme(cost_level)
 
-    capex_turbine   = scheme.turbine_coeff   * (scheme.turbine_ref_power   / -p_gross)      ** scheme.turbine_exp   * turbine_factor
+    def turbine_cost(p):
+        """USD of a turbine of output ``p`` [kW, negative]; none for zero output."""
+        p = np.asarray(p, dtype=np.float64)
+        with np.errstate(divide='ignore'):
+            specific = scheme.turbine_coeff * (scheme.turbine_ref_power / -p) ** scheme.turbine_exp * turbine_factor
+        return np.where(p < 0, specific * -p, 0.0)
+
+    # Specific costs: USD/kW of gross power, USD/m2 for the heat exchangers,
+    # USD/kW of pumping for the pumps and USD/kg for the pipes.
     capex_HX        = scheme.hx_coeff        * (scheme.hx_ref_power        / -p_gross)      ** scheme.hx_exp        * hx_factor
     capex_pump      = scheme.pump_coeff      * (scheme.pump_ref_power      /  p_pump_total) ** scheme.pump_exp      * pump_factor
     capex_pipes     = scheme.pipes_coeff     * pipes_factor
@@ -142,46 +156,37 @@ def capex_opex_lcoe(otec_plant_nom,inputs,cost_level='low_cost'):
     opex            = scheme.opex_fraction   * opex_factor
 
     if installation_type == 'onshore':
-        # On land: foundation instead of a moored platform, simpler
-        # deployment and a short grid connection.
-        capex_structure_onshore = capex_structure * 0.4  # 40 % of the offshore structure
-        capex_deploy_onshore = capex_deploy * 0.3  # 30 % of the offshore deployment
-        capex_cable_onshore = 75 * cable_factor  # USD/kW, short grid connection (50-100)
-
-        CAPEX_turbine = capex_turbine*-p_gross
-        CAPEX_evap = capex_HX*A_evap
-        CAPEX_cond = capex_HX*A_cond
-        CAPEX_pump = capex_pump*p_pump_total
-        CAPEX_pipes = capex_pipes*(m_pipes_WW+m_pipes_CW)
-        CAPEX_cable = capex_cable_onshore*-p_gross
-        CAPEX_structure = capex_structure_onshore*(-p_gross)
-        CAPEX_deploy = capex_deploy_onshore*(-p_gross)
-        CAPEX_man = capex_controls*(-p_gross)
-
-        CAPEX_mooring = np.zeros(np.shape(dist_shore))
-        CAPEX_platform = CAPEX_structure  # foundation and civil works
-
+        # On land: a foundation instead of a moored platform (40 % of its
+        # cost), simpler deployment (30 %) and a short grid connection.
+        capex_structure = capex_structure * 0.4
+        capex_deploy = capex_deploy * 0.3
+        capex_cable = 75 * cable_factor
     else:
-        # Floating platform with mooring and a submarine export cable.
+        # Submarine export cable of Bosch et al. (2019), USD 2016 to USD 2021
+        # (x 1.10411): AC up to threshold_AC_DC (default 50 km), DC beyond.
         capex_cable = np.empty(np.shape(dist_shore),dtype=np.float64)
-        # Cable cost [USD/kW] from Bosch et al. (2019), converted from USD 2016
-        # to USD 2021 (x 1.10411). AC up to threshold_AC_DC (default 50 km), DC beyond.
         use_ac = dist_shore <= inputs.get('threshold_AC_DC', 50.0)
         capex_cable[use_ac] = (8.5*dist_shore[use_ac]+56.8)*1.10411 * cable_factor
         capex_cable[~use_ac] = (2.2*dist_shore[~use_ac]+387.8)*1.10411 * cable_factor
 
-        CAPEX_turbine = capex_turbine*-p_gross
-        CAPEX_evap = capex_HX*A_evap
-        CAPEX_cond = capex_HX*A_cond
-        CAPEX_pump = capex_pump*p_pump_total
-        CAPEX_pipes = capex_pipes*(m_pipes_WW+m_pipes_CW)
-        CAPEX_cable = capex_cable*-p_gross
-        CAPEX_structure = capex_structure*(-p_gross)
-        CAPEX_deploy = capex_deploy*(-p_gross)
-        CAPEX_man = capex_controls*(-p_gross)
+    CAPEX_turbine = turbine_cost(p_main) + turbine_cost(p_flash)
+    CAPEX_evap = capex_HX*A_evap
+    CAPEX_cond = capex_HX*A_cond
+    CAPEX_pump = capex_pump*p_pump_total
+    CAPEX_pipes = capex_pipes*(m_pipes_WW+m_pipes_CW)
+    CAPEX_cable = capex_cable*-p_gross
+    CAPEX_structure = capex_structure*(-p_gross)
+    CAPEX_deploy = capex_deploy*(-p_gross)
+    CAPEX_man = capex_controls*(-p_gross)
 
+    # Reported split of the structure: a floating plant's mooring is a
+    # quarter of it; an onshore plant has none.
+    if installation_type == 'onshore':
+        CAPEX_mooring = np.zeros(np.shape(dist_shore))
+        CAPEX_platform = CAPEX_structure
+    else:
         CAPEX_mooring = CAPEX_structure / 4
-        CAPEX_platform = 3* CAPEX_structure / 4
+        CAPEX_platform = 3 * CAPEX_structure / 4
 
     CAPEX_wo_extra = CAPEX_turbine + CAPEX_evap + CAPEX_cond + CAPEX_pump + CAPEX_pipes + CAPEX_cable + CAPEX_structure + CAPEX_deploy + CAPEX_man
     CAPEX_extra = CAPEX_wo_extra*capex_extra

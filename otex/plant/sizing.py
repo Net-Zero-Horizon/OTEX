@@ -7,77 +7,41 @@
 #
 # Portions of this file derive from pyOTEC by Jannis K. A. Langer
 # (TU Delft), originally distributed under the EUPL-1.2. See NOTICE.
+# Original pyOTEC header: Created on Tue Apr 27 11:16:02 2021, @author: jkalanger
 """
-Created on Tue Apr 27 11:16:02 2021
-
-@author: jkalanger
+Design of OTEC plants: cycle states, heat exchangers and seawater pipes.
 """
 
 import numpy as np
 from .utils import (saturation_pressures_and_temperatures, enthalpies_entropies,
                     working_fluid_pump_power, evaporator_heat, condenser_heat,
-                    secondary_power_factor, vacuum_pump_power, _mixture_cycle,
+                    vacuum_pump_power, pipe_inputs, _mixture_cycle,
                     mixture_design, mixture_enthalpies, mixture_cycle_type)
-from .heat_exchangers import area
+from .heat_exchangers import Profile, area
+from .flash import flash_stage_design
 from .pipes import density_head, pipe_lengths, seawater_pipe_sizing
 from ..economics.costs import capex_opex_lcoe
 
 
-def ammonia_pump_sizing(p_evap,p_cond,enthalpies,inputs):
-    m_NH3 = inputs['p_gross']/(enthalpies['h_4']-enthalpies['h_3']) # turbine mass flow
-    # Including the mechanical efficiency, as in otec_operation.
-    p_pump_NH3 = working_fluid_pump_power(m_NH3,enthalpies)/inputs['eff_pump_NH3_mech']
-    
-    return m_NH3,p_pump_NH3
+def heat_exchanger_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,m_wf,enthalpies,evap_profile,cond_profile,inputs):
+    """Duties [kW], seawater flows [kg/s] and areas [m2] of the evaporator and condenser.
 
-def evaporator_sizing(T_WW_in,del_T_WW,T_evap,m_NH3,enthalpies,inputs):
-
-    del_T_log_evap = ((T_WW_in-T_evap) - ((T_WW_in-del_T_WW)-T_evap))/np.log((T_WW_in-T_evap)/((T_WW_in-del_T_WW)-T_evap))
-
-    Q_evap = evaporator_heat(m_NH3,enthalpies)
-
-    m_WW = Q_evap/(inputs['cp_water']*del_T_WW)
-    A_evap = Q_evap/(inputs['U_evap']*del_T_log_evap)
-
-    evaporator = {
-        'm_WW': m_WW,
-        'A_evap': A_evap,
-        'Q_evap': Q_evap
-        }
-
-    return evaporator
-
-def condenser_sizing(T_CW_in,del_T_CW,T_cond,m_NH3,enthalpies,inputs):
-  
-    del_T_log_cond = ((T_cond-T_CW_in) - (T_cond-(T_CW_in+del_T_CW)))/np.log((T_cond-T_CW_in)/(T_cond-(T_CW_in+del_T_CW)))  
-    
-    Q_cond = condenser_heat(m_NH3,enthalpies)
-    m_CW = -Q_cond/(inputs['cp_water']*del_T_CW)
-    A_cond = -Q_cond/(inputs['U_cond']*del_T_log_cond)
-    
-    condenser = {
-        'm_CW': m_CW,
-        'A_cond': A_cond,
-        'Q_cond': Q_cond
-        }
-    
-    return condenser
-
-def glide_evaporator_sizing(T_WW_in,del_T_WW,m_NH3,enthalpies,inputs):
-    """Evaporator of a mixture cycle, sized along the temperature profiles of both streams."""
-    Q_evap = evaporator_heat(m_NH3,enthalpies)
-    m_WW = Q_evap/(inputs['cp_water']*del_T_WW)
-    A_evap = area(enthalpies['evap_q'],enthalpies['evap_T'],Q_evap,T_WW_in,del_T_WW,
-                  inputs['U_evap'],'evap')
-    return {'m_WW': m_WW, 'A_evap': A_evap, 'Q_evap': Q_evap}
-
-def glide_condenser_sizing(T_CW_in,del_T_CW,m_NH3,enthalpies,inputs):
-    """Condenser (absorber outlet to bubble point) of a mixture cycle, sized along both profiles."""
-    Q_cond = condenser_heat(m_NH3,enthalpies)
-    m_CW = -Q_cond/(inputs['cp_water']*del_T_CW)
-    A_cond = area(enthalpies['cond_q'],enthalpies['cond_T'],-Q_cond,T_CW_in,del_T_CW,
-                  inputs['U_cond'],'cond')
-    return {'m_CW': m_CW, 'A_cond': A_cond, 'Q_cond': Q_cond}
+    ``evap_profile`` and ``cond_profile`` are the working-fluid temperature
+    profiles (:class:`~otex.plant.heat_exchangers.Profile`); pure fluids
+    are isothermal, for which the area is that of the log-mean temperature
+    difference.
+    """
+    cp = inputs['cp_water']
+    Q_evap = evaporator_heat(m_wf,enthalpies)
+    Q_cond = condenser_heat(m_wf,enthalpies)
+    return {
+        'Q_evap': Q_evap,
+        'm_WW': Q_evap/(cp*del_T_WW),
+        'A_evap': area(evap_profile.q,evap_profile.T,Q_evap,T_WW_in,del_T_WW,inputs['U_evap'],'evap'),
+        'Q_cond': Q_cond,
+        'm_CW': -Q_cond/(cp*del_T_CW),
+        'A_cond': area(cond_profile.q,cond_profile.T,-Q_cond,T_CW_in,del_T_CW,inputs['U_cond'],'cond'),
+    }
 
 def _array_if_sequence(value):
     """Turn a list / tuple into a float array; leave arrays and scalars alone."""
@@ -119,23 +83,33 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
         T_evap,T_cond,p_evap,p_cond = saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs)
         enthalpies = enthalpies_entropies(p_evap,p_cond,inputs,T_evap=T_evap,T_cond=T_cond)
 
-    # Rankine hybrid: the equipment is that of a closed Rankine at p_gross;
-    # the flash-steam turbine adds to the electric output only (1.0 otherwise).
-    secondary = secondary_power_factor(enthalpies,inputs)
+    # Working-fluid flow through the turbine; the pump includes its
+    # mechanical efficiency, as in otec_operation.
+    m_NH3 = inputs['p_gross']/(enthalpies['h_4']-enthalpies['h_3'])
+    p_pump_NH3 = working_fluid_pump_power(m_NH3,enthalpies)/inputs['eff_pump_NH3_mech']
 
-    m_NH3,p_pump_NH3 = ammonia_pump_sizing(p_evap,p_cond,enthalpies,inputs)
-    
     if cycle is not None:
-        evaporator = glide_evaporator_sizing(T_WW_in,del_T_WW,m_NH3,enthalpies,inputs)
-        condenser = glide_condenser_sizing(T_CW_in,del_T_CW,m_NH3,enthalpies,inputs)
+        evap_profile = Profile(enthalpies['evap_q'],enthalpies['evap_T'])
+        cond_profile = Profile(enthalpies['cond_q'],enthalpies['cond_T'])
     else:
-        evaporator = evaporator_sizing(T_WW_in,del_T_WW,T_evap,m_NH3,enthalpies,inputs)
-        condenser = condenser_sizing(T_CW_in,del_T_CW,T_cond,m_NH3,enthalpies,inputs)
-    
-    # Flash cycles (open, hybrid) also run a vacuum system for the gases the
+        shape = np.broadcast_shapes(np.shape(T_evap),np.shape(T_cond))
+        evap_profile = Profile.isothermal(np.broadcast_to(T_evap,shape))
+        cond_profile = Profile.isothermal(np.broadcast_to(T_cond,shape))
+    exchangers = heat_exchanger_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,m_NH3,enthalpies,
+                                       evap_profile,cond_profile,inputs)
+
+    # Rankine hybrid: the seawater leaving the closed loop runs a flash stage.
+    T_WW_out,T_CW_out = T_WW_in-del_T_WW,T_CW_in+del_T_CW
+    flash = None
+    if enthalpies.get('cycle_type') == 'rankine_hybrid':
+        flash = flash_stage_design(T_WW_out,T_CW_out,exchangers['m_WW'],exchangers['m_CW'],inputs)
+        T_WW_out,T_CW_out = flash['T_WW_out'],flash['T_CW_out']
+    p_flash = flash['p_flash'] if flash else 0.0
+
+    # Steam cycles (open, hybrid) also run a vacuum system for the gases the
     # seawater releases; zero for the others.
-    p_vacuum = vacuum_pump_power(inputs['p_gross'],enthalpies,inputs)
-    p_gross_el = inputs['p_gross']*secondary*inputs['eff_turb_el']*inputs['eff_turb_mech']
+    p_vacuum = vacuum_pump_power(p_flash if flash else inputs['p_gross'],enthalpies,inputs)
+    p_gross_el = (inputs['p_gross']+p_flash)*inputs['eff_turb_el']*inputs['eff_turb_mech']
 
     def net_power(pipes_WW,pipes_CW):
         p_pump_total = p_pump_NH3 + pipes_WW['p_pump'] + pipes_CW['p_pump'] + p_vacuum
@@ -147,22 +121,26 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
         p_pump_total,p_net = net_power(pipes_WW,pipes_CW)
         plant = {'p_gross_nom':inputs['p_gross'],'p_pump_total_nom':p_pump_total,
                  'p_net_nom':np.where(p_net < 0,p_net,np.nan),
-                 'A_evap':evaporator['A_evap'],'A_cond':condenser['A_cond'],
+                 'A_evap':exchangers['A_evap'],'A_cond':exchangers['A_cond'],
                  'm_pipes_WW':pipes_WW['m_pipes'],'m_pipes_CW':pipes_CW['m_pipes']}
+        if flash:
+            plant.update({'p_flash_nom':p_flash,'A_flash':flash['A_flash'],'A_flash_cond':flash['A_flash_cond']})
         return capex_opex_lcoe(plant,cost_inputs,cost_level)[3]
 
     # Fastest pipes first, then the cold-water and the warm-water velocity
     # of lowest LCOE with the other pipe fixed.
     length_WW,length_CW = pipe_lengths(inputs)
-    head_WW = density_head(T_WW_in,T_WW_in-del_T_WW,T_WW_in,inputs['length_WW_inlet'],inputs['length_WW_outlet'])
-    head_CW = density_head(T_CW_in,T_CW_in+del_T_CW,T_WW_in,inputs['length_CW_inlet'],inputs['length_CW_outlet'])
-    pipes_WW = seawater_pipe_sizing(T_WW_in,evaporator['m_WW'],inputs['rho_WW'],length_WW,inputs,head_WW)
-    pipes_CW = seawater_pipe_sizing(T_CW_in,condenser['m_CW'],inputs['rho_CW'],length_CW,inputs,head_CW,
+    head_WW = density_head(T_WW_in,T_WW_out,T_WW_in,inputs['length_WW_inlet'],inputs['length_WW_outlet'])
+    head_CW = density_head(T_CW_in,T_CW_out,T_WW_in,inputs['length_CW_inlet'],inputs['length_CW_outlet'])
+    piping = pipe_inputs(inputs)
+    pipes_WW = seawater_pipe_sizing(T_WW_in,exchangers['m_WW'],inputs['rho_WW'],length_WW,piping,head_WW)
+    pipes_CW = seawater_pipe_sizing(T_CW_in,exchangers['m_CW'],inputs['rho_CW'],length_CW,piping,head_CW,
                                     cost=lambda pipes: lcoe(pipes_WW,pipes))
-    pipes_WW = seawater_pipe_sizing(T_WW_in,evaporator['m_WW'],inputs['rho_WW'],length_WW,inputs,head_WW,
+    pipes_WW = seawater_pipe_sizing(T_WW_in,exchangers['m_WW'],inputs['rho_WW'],length_WW,piping,head_WW,
                                     cost=lambda pipes: lcoe(pipes,pipes_CW))
     p_pump_total,p_net = net_power(pipes_WW,pipes_CW)
-    eff_net = -p_net/evaporator['Q_evap']
+    # Heat taken from the warm water, by the flash stage too in the hybrid.
+    eff_net = -p_net/(exchangers['Q_evap']+(flash['Q_flash'] if flash else 0.0))
     
     if np.any(p_net > 0):
         p_net = np.where(p_net > 0, np.nan, p_net)
@@ -173,12 +151,11 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
                 'del_T_WW' : del_T_WW,
                 'T_evap_nom' : T_evap,
                 'p_evap_nom' : p_evap,
-                'm_WW_nom' : evaporator['m_WW'],
-                'A_evap' : evaporator['A_evap'],
-                'Q_evap_nom' : evaporator['Q_evap'],
+                'm_WW_nom' : exchangers['m_WW'],
+                'A_evap' : exchangers['A_evap'],
+                'Q_evap_nom' : exchangers['Q_evap'],
                 
-                # Primary-cycle nameplate, which sets CAPEX; the hybrid's
-                # flash-steam turbine shows only in p_net_nom.
+                # Main turbine; the hybrid's flash turbine is p_flash_nom.
                 'p_gross_nom': np.ones(np.shape(p_net),dtype=np.float64)*inputs['p_gross'],
                 'p_net_nom': p_net,
                 'p_pump_total_nom': p_pump_total,
@@ -190,9 +167,9 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
                 'del_T_CW' : del_T_CW,
                 'T_cond_nom' : T_cond,
                 'p_cond_nom' : p_cond,
-                'm_CW_nom' : condenser['m_CW'],
-                'A_cond' : condenser['A_cond'],
-                'Q_cond_nom' : condenser['Q_cond'],
+                'm_CW_nom' : exchangers['m_CW'],
+                'A_cond' : exchangers['A_cond'],
+                'Q_cond_nom' : exchangers['Q_cond'],
 
                 'd_pipes_WW': pipes_WW['d_pipes'],
                 'num_pipes_WW': pipes_WW['num_pipes'],
@@ -223,5 +200,10 @@ def otec_sizing(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs,cost_level):
         otec_plant_nominal['extraction_ratio_nom'] = design['extraction_ratio']
         otec_plant_nominal['pinch_evap_nom'] = design['pinch_evap']
         otec_plant_nominal['pinch_cond_nom'] = design['pinch_cond']
+    if flash:
+        for key in ('p_flash','m_steam','T_flash','T_flash_cond','Q_flash','Q_flash_cond'):
+            otec_plant_nominal[key+'_nom'] = flash[key]
+        otec_plant_nominal['A_flash'] = flash['A_flash']
+        otec_plant_nominal['A_flash_cond'] = flash['A_flash_cond']
      
     return otec_plant_nominal

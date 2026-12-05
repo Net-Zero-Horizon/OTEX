@@ -52,7 +52,7 @@ class TestCostLevel:
         """Low cost uses HDPE pipes."""
         inputs = parameters_and_constants(cost_level='low_cost')
 
-        # HDPE density is ~995 kg/m³
+        # HDPE pipe is about 960 kg/m³
         assert inputs['rho_pipe'] < 1000
 
     def test_high_cost_pipe_material(self):

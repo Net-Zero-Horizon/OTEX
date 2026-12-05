@@ -7,10 +7,10 @@
 #
 # Portions of this file derive from pyOTEC by Jannis K. A. Langer
 # (TU Delft), originally distributed under the EUPL-1.2. See NOTICE.
+# Original pyOTEC header: Created on Fri Mar  3 16:08:37 2023, @author: jkalanger
 """
-Created on Fri Mar  3 16:08:37 2023
-
-@author: jkalanger
+Daily CMEMS (GLORYS12) seawater temperatures at the inlet depths of a region:
+download, cleaning and caching.
 """
 
 import netCDF4
@@ -113,6 +113,9 @@ def download_data(cost_level,inputs,studied_region,new_path):
     depth_WW = inputs['length_WW_inlet']
     depth_CW = inputs['length_CW_inlet']
 
+    def depth_window(depth):
+        return depth/_LEVEL_WINDOW,depth*_LEVEL_WINDOW
+
     # Without year_start / year_end, use the year of date_start.
     year_start = inputs.get('year_start')
     year_end = inputs.get('year_end')
@@ -177,53 +180,42 @@ def download_data(cost_level,inputs,studied_region,new_path):
                     # instead of the file being deleted as corrupted.
                     from otex.data.cache_validation import validate_cached_file
                     validate_cached_file(filepath, 'CMEMS', north, south, west, east)
-                    print('File already exists and is valid. No download necessary.', flush=True)
-                    continue
-                else:
-                    try:
-                        copernicusmarine.subset(
-                            dataset_id = "cmems_mod_glo_phy_my_0.083deg_P1D-m",
-                            dataset_version="202311",
-                            variables = ['thetao'],
-                            minimum_longitude = west,
-                            maximum_longitude = east,
-                            minimum_latitude = south,
-                            maximum_latitude = north,
-                            minimum_depth = depth,
-                            maximum_depth = depth,
-                            start_datetime = date_start,
-                            end_datetime = date_end,
-                            force_download = True,
-                            output_directory = new_path,
-                            output_filename = filename,
-                            netcdf3_compatible = True  # Avoid h5netcdf dimension scale issues
-                        )
-                    except RuntimeError as e:
-                        if "H5DSis_scale" in str(e):
-                            print("    Warning: h5netcdf error, retrying with compression disabled...")
-                            copernicusmarine.subset(
-                                dataset_id = "cmems_mod_glo_phy_my_0.083deg_P1D-m",
-                                dataset_version="202311",
-                                variables = ['thetao'],
-                                minimum_longitude = west,
-                                maximum_longitude = east,
-                                minimum_latitude = south,
-                                maximum_latitude = north,
-                                minimum_depth = depth,
-                                maximum_depth = depth,
-                                start_datetime = date_start,
-                                end_datetime = date_end,
-                                force_download = True,
-                                output_directory = new_path,
-                                output_filename = filename,
-                                netcdf_compression_enabled = False
-                            )
-                        else:
-                            raise
+                    with netCDF4.Dataset(filepath, 'r') as cached:
+                        levels = np.asarray(cached.variables['depth'][:], dtype=np.float64)
+                    if _brackets(levels, depth):
+                        print('File already exists and is valid. No download necessary.', flush=True)
+                        continue
+                    # Files of earlier versions hold only the level nearest the inlet.
+                    print(f'    [download_data] {filename} holds the levels {levels} m, not both sides '
+                          f'of {depth} m: downloading it again.', flush=True)
+                    os.remove(filepath)
+                request = dict(
+                    dataset_id="cmems_mod_glo_phy_my_0.083deg_P1D-m",
+                    dataset_version="202311",
+                    variables=['thetao'],
+                    minimum_longitude=west,
+                    maximum_longitude=east,
+                    minimum_latitude=south,
+                    maximum_latitude=north,
+                    minimum_depth=depth_window(depth)[0],
+                    maximum_depth=depth_window(depth)[1],
+                    start_datetime=date_start,
+                    end_datetime=date_end,
+                    force_download=True,
+                    output_directory=new_path,
+                    output_filename=filename,
+                )
+                try:
+                    # NetCDF3 avoids an h5netcdf dimension-scale error.
+                    copernicusmarine.subset(**request, netcdf3_compatible=True)
+                except RuntimeError as e:
+                    if "H5DSis_scale" not in str(e):
+                        raise
+                    print("    Warning: h5netcdf error, retrying with compression disabled...")
+                    copernicusmarine.subset(**request, netcdf_compression_enabled=False)
 
-
-                    end_time = _time()
-                    print(f'{filename} saved. Time for download: ' + str(round((end_time-start_time)/60,2)) + ' minutes.')
+                end_time = _time()
+                print(f'{filename} saved. Time for download: ' + str(round((end_time-start_time)/60,2)) + ' minutes.')
 
 
 
@@ -261,8 +253,53 @@ def _group_files_by_year(files):
     return {y: grouped[y] for y in sorted(grouped)}
 
 
-def _extract_year_data(year_files, sites_dict, time_origin):
-    """Read all NetCDF parts for one calendar year and return a DataFrame.
+# Ratio of the deepest to the shallowest depth downloaded around an inlet
+# depth. GLORYS12 levels deeper than 6 m are at most 25 % apart, so the
+# window holds the levels on both sides of the inlet.
+_LEVEL_WINDOW = 1.25
+# A level this close to the inlet, relative to its depth, is taken as the
+# inlet's: the default inlets, 21.6 and 1062.4 m, are GLORYS12 levels.
+_LEVEL_TOLERANCE = 1e-3
+
+
+def _level_at(levels, depth):
+    """Index of the level within ``_LEVEL_TOLERANCE`` of ``depth``, or None."""
+    close = np.flatnonzero(np.abs(levels - depth) <= _LEVEL_TOLERANCE * depth)
+    return int(close[np.argmin(np.abs(levels[close] - depth))]) if close.size else None
+
+
+def _brackets(levels, depth):
+    """Whether the depth ``levels`` [m] hold ``depth`` [m] or reach from above to below it."""
+    levels = np.asarray(levels, dtype=np.float64)
+    return _level_at(levels, depth) is not None or bool(np.any(levels < depth) and np.any(levels > depth))
+
+
+def _at_depth(levels, T, depth):
+    """Temperature at ``depth`` [m], linear in depth between the levels on either side.
+
+    ``T`` has depth along axis 1, masked where there is no data. Where one
+    of the two levels has none (the seabed lies between them) the other is
+    used; NaN where neither has.
+    """
+    levels = np.asarray(levels, dtype=np.float64)
+    if not _brackets(levels, depth):
+        raise ValueError(f'The levels {levels} m do not reach both sides of the inlet at {depth} m; '
+                         f'delete the NetCDF files so that they are downloaded again.')
+    level = _level_at(levels, depth)
+    above = level if level is not None else np.where(levels < depth, levels, -np.inf).argmax()
+    below = level if level is not None else np.where(levels > depth, levels, np.inf).argmin()
+    T_above = np.ma.filled(np.ma.asarray(T[:, above], dtype=np.float64), np.nan)
+    T_below = np.ma.filled(np.ma.asarray(T[:, below], dtype=np.float64), np.nan)
+    if above == below:
+        return T_above
+    weight = (depth - levels[above]) / (levels[below] - levels[above])
+    interpolated = T_above + weight * (T_below - T_above)
+    return np.where(np.isnan(T_below), T_above, np.where(np.isnan(T_above), T_below, interpolated))
+
+
+def _extract_year_data(year_files, sites_dict, time_origin, inlet_depth):
+    """Read all NetCDF parts for one calendar year and return a DataFrame
+    of the temperatures at ``inlet_depth`` [m] (:func:`_at_depth`).
 
     Raises ``Warning`` if a file cannot be opened.
 
@@ -273,8 +310,6 @@ def _extract_year_data(year_files, sites_dict, time_origin):
     coordinates, dist_shore, id_sites : np.ndarray
         Site metadata aligned with the columns of df: coordinates has shape
         (n, 2), dist_shore and id_sites (1, n).
-    depth : int
-        Depth in metres read from the files.
     """
     for f in year_files:
         try:
@@ -298,7 +333,6 @@ def _extract_year_data(year_files, sites_dict, time_origin):
     matched_lat: list = []
     matched_dist: list = []
     matched_ids: list = []
-    depth = None
 
     for f in year_files:
         ds = netCDF4.Dataset(f, 'r')
@@ -306,10 +340,8 @@ def _extract_year_data(year_files, sites_dict, time_origin):
         # rounding in float32 gives keys like 23.83300018 that miss sites_dict.
         latitude = np.round(ds.variables['latitude'][:].astype(np.float64), 3)
         longitude = np.round(ds.variables['longitude'][:].astype(np.float64), 3)
-        depth = int(ds.variables['depth'][:])
-        T_water = np.asarray(ds.variables['thetao'][:], dtype=np.float64)
-        # Flatten depth (length 1) and the grid so all matched cells come out
-        # in one fancy-index slice.
+        T_water = _at_depth(ds.variables['depth'][:], ds.variables['thetao'][:], inlet_depth)
+        # Flatten the grid so all matched cells come out in one fancy-index slice.
         T_flat = T_water.reshape(T_water.shape[0], -1)   # (time, n_lat*n_lon)
         n_lon = len(longitude)
 
@@ -351,15 +383,30 @@ def _extract_year_data(year_files, sites_dict, time_origin):
         )
     df['time'] = timestamp
     df = df.set_index('time')
-    return df, coordinates, dist_shore, id_sites, depth
+    return df, coordinates, dist_shore, id_sites
+
+
+def _remove_spikes(T, window=31, k=3.0, floor=0.1):
+    """NaN where a temperature departs from the centred median of ``window``
+    steps by more than ``k`` scaled median absolute deviations, the deviation
+    at least ``floor`` [K] (Hampel filter). Seasonal changes, which the
+    median follows, are kept.
+    """
+    median = T.rolling(window, center=True, min_periods=1).median()
+    deviation = (T - median).abs()
+    scale = 1.4826 * deviation.rolling(window, center=True, min_periods=1).median()
+    return T.mask(deviation > k * np.maximum(scale, floor))
 
 
 def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_columns = None):
     """Clean the temperature series at one inlet depth and cache them as HDF5.
 
     Keeps the grid cells that match a site of ``sites_df`` (lon/lat rounded
-    to 3 decimals), stacks the years, resamples to ``inputs['t_resolution']``,
-    removes outliers and drops sites with NaN left after interpolation.
+    to 3 decimals), takes the temperature at the inlet depth
+    ``inputs['length_<water>_inlet']`` from the levels on both sides
+    (:func:`_at_depth`), stacks the years, resamples to
+    ``inputs['t_resolution']``, removes spikes (:func:`_remove_spikes`) and
+    drops sites with NaN left after interpolation.
     ``water`` is ``'WW'`` or ``'CW'``. Pass the ``nan_columns`` returned for
     CW to drop the same sites from WW.
 
@@ -389,17 +436,19 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
     # One group per calendar year; the yearly frames are stacked along time.
     files_by_year = _group_files_by_year(files)
 
+    if water not in ('WW', 'CW'):
+        raise ValueError(f"water must be 'WW' (warm surface water) or 'CW' (cold deep water), got {water!r}")
+    depth = inputs[f'length_{water}_inlet']
+
     per_year_dfs = []
     coordinates = dist_shore = id_sites = None
-    depth = None
 
     for year, year_files in files_by_year.items():
-        df_y, coords_y, dist_y, ids_y, depth_y = _extract_year_data(
-            year_files, sites_dict, time_origin
+        df_y, coords_y, dist_y, ids_y = _extract_year_data(
+            year_files, sites_dict, time_origin, depth
         )
         if coordinates is None:
             coordinates, dist_shore, id_sites = coords_y, dist_y, ids_y
-            depth = depth_y
         else:
             # Every year must yield the same sites.
             if not np.array_equal(coords_y, coordinates):
@@ -411,7 +460,6 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
         per_year_dfs.append(df_y)
 
     T_water_profiles_df = pd.concat(per_year_dfs).sort_index()
-    T_water_profiles = np.array(T_water_profiles_df, dtype=np.float64)
 
     eff_trans = transmission_efficiency(dist_shore, inputs['threshold_AC_DC'])
 
@@ -427,15 +475,7 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
     T_water_profiles_df = T_water_profiles_df.asfreq(f'{inputs["t_resolution"]}')
     T_water_profiles_df = T_water_profiles_df.interpolate(method='linear')
 
-    # Outliers lie beyond the quartiles by more than 3x the rolling 30-step IQR.
-    # 3x instead of the usual 1.5x keeps genuine temperature extremes.
-    r = T_water_profiles_df.rolling(window=30)
-    mps = (r.quantile(0.75) - r.quantile(0.25))*3 
-
-    T_water_profiles_df[(T_water_profiles_df < T_water_profiles_df.quantile(0.25) - mps) |
-                        (T_water_profiles_df > T_water_profiles_df.quantile(0.75) + mps)] = np.nan
-    
-    T_water_profiles_df = T_water_profiles_df.interpolate(method='linear')
+    T_water_profiles_df = _remove_spikes(T_water_profiles_df).interpolate(method='linear')
     
     # Drop every site with a NaN left after interpolation (no data at all, or a
     # leading gap), or the sites listed in the nan_columns passed in.
@@ -454,12 +494,10 @@ def data_processing(files,sites_df,inputs,studied_region,new_path,water,nan_colu
         T_water_design = np.round(np.array([np.max(T_water_profiles_df,axis=0),
                                             np.median(T_water_profiles_df,axis=0),
                                             np.min(T_water_profiles_df,axis=0)]),1)
-    elif water == 'WW':
+    else:
         T_water_design = np.round(np.array([np.min(T_water_profiles_df,axis=0),
                                             np.median(T_water_profiles_df,axis=0),
                                             np.max(T_water_profiles_df,axis=0)]),1) 
-    else:
-        raise ValueError('Invalid input for seawater. Please select "CW" for cold deep seawater or "WW" for warm surface seawater.')
         
     coordinates = np.delete(coordinates,nan_columns,axis=0)
     dist_shore = np.delete(dist_shore,nan_columns,axis=1)

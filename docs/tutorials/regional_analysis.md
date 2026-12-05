@@ -55,6 +55,9 @@ otex-regional Jamaica --power -50000 --year 2021
 
 # Use different cycle and cost assumptions
 otex-regional Philippines --cycle kalina --cost high_cost
+
+# A plant on the coast instead of a floating one
+otex-regional Jamaica --installation onshore
 ```
 
 ### Python API

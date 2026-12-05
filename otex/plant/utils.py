@@ -122,25 +122,21 @@ def mixture_cycle_type(cycle):
 _VACUUM_FACTOR = {'rankine_open': RankineOpenCycle.vacuum_pump_factor,
                   'rankine_hybrid': RankineHybridCycle.vacuum_pump_factor}
 
-def secondary_power_factor(enthalpies,inputs):
-    """Electric output of the whole plant over that of the main turbine.
-
-    1 for every cycle but the hybrid, whose flash-steam turbine adds
-    ``inputs['hybrid_secondary_boost']`` (0.10 by default) of the main
-    turbine's power, at design and in operation.
-    """
-    if enthalpies.get('cycle_type') == 'rankine_hybrid':
-        return 1.0 + inputs.get('hybrid_secondary_boost', RankineHybridCycle.secondary_boost)
-    return 1.0
-
-def vacuum_pump_power(p_gross,enthalpies,inputs):
-    """Vacuum-system power [kW, positive] for a main-turbine output ``p_gross`` [kW, negative]."""
+def vacuum_pump_power(p_steam,enthalpies,inputs):
+    """Vacuum-system power [kW, positive] for a steam-turbine output ``p_steam``
+    [kW, negative]: the open cycle's turbine or the hybrid's flash turbine.
+    Zero for the cycles without steam."""
     cycle_type = enthalpies.get('cycle_type')
     if cycle_type not in _VACUUM_FACTOR:
-        return 0.0*p_gross
-    factor = inputs.get('vacuum_pump_factor', _VACUUM_FACTOR[cycle_type])
-    steam_turbine = -p_gross*(secondary_power_factor(enthalpies,inputs)-1.0) if cycle_type == 'rankine_hybrid' else -p_gross
-    return factor*steam_turbine
+        return 0.0*p_steam
+    return inputs.get('vacuum_pump_factor', _VACUUM_FACTOR[cycle_type])*-p_steam
+
+def pipe_inputs(inputs):
+    """``inputs`` for the seawater pipes. In the hybrid each stream crosses two
+    exchangers in series, the closed loop's and the flash stage's: twice ``K_L``."""
+    if isinstance(inputs.get('thermodynamic_cycle'), RankineHybridCycle):
+        return {**inputs,'K_L':2.0*inputs['K_L']}
+    return inputs
 
 def mixture_design(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs):
     """Design states of the mixture cycle of ``inputs`` for these seawater conditions.
@@ -159,11 +155,10 @@ def saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inpu
     """
     Evaporating and condensing temperatures [°C] and pressures [bar] at design.
 
-    The temperatures sit one pinch below the warm-water outlet and above
-    the cold-water outlet; where the evaporator would not be warmer than
-    the condenser both are NaN. The pressures come from
-    :func:`pure_fluid_saturation_pressure`. Mixture cycles take all four
-    from the pinch analysis instead (:func:`mixture_design`).
+    A pure fluid evaporates one pinch below the warm-water outlet and
+    condenses one pinch above the cold-water outlet; both are NaN where the
+    evaporator would not be warmer than the condenser. Mixture cycles take
+    all four from the pinch analysis (:func:`mixture_design`).
 
     Args:
         T_WW_in: Warm water inlet temperature [°C]
@@ -175,56 +170,22 @@ def saturation_pressures_and_temperatures(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inpu
         T_evap, T_cond, p_evap, p_cond
 
     Raises:
-        ValueError: an inlet temperature array is empty, or ``T_evap``
-            and ``T_cond`` come out in different shapes.
+        ValueError: an inlet temperature array is empty.
     """
-
-    T_WW_in_arr = np.atleast_1d(T_WW_in)
-    T_CW_in_arr = np.atleast_1d(T_CW_in)
-    del_T_WW_arr = np.atleast_1d(del_T_WW)
-    del_T_CW_arr = np.atleast_1d(del_T_CW)
-
-    if T_WW_in_arr.size == 0 or T_CW_in_arr.size == 0:
-        raise ValueError(f"Empty temperature array detected: T_WW_in has {T_WW_in_arr.size} elements, "
-                        f"T_CW_in has {T_CW_in_arr.size} elements. Cannot perform OTEC analysis with empty data.")
-
-    # Not rounded: rounding to 0.1 K makes the LCOE a staircase in the drops.
-    T_evap = T_WW_in - del_T_WW - inputs['T_pinch_WW']
-    T_cond = T_CW_in + del_T_CW + inputs['T_pinch_CW']
-
-    T_evap_arr = np.atleast_1d(T_evap)
-    T_cond_arr = np.atleast_1d(T_cond)
-
-    if T_evap_arr.shape != T_cond_arr.shape:
-        raise ValueError(f"Shape mismatch after calculation: T_evap has shape {T_evap_arr.shape}, "
-                        f"T_cond has shape {T_cond_arr.shape}. "
-                        f"Input shapes: T_WW_in={T_WW_in_arr.shape}, T_CW_in={T_CW_in_arr.shape}, "
-                        f"del_T_WW={del_T_WW_arr.shape}, del_T_CW={del_T_CW_arr.shape}")
-
-    is_scalar = np.isscalar(T_evap) or (isinstance(T_evap, np.ndarray) and T_evap.ndim == 0)
-
-    if is_scalar:
-        if T_evap <= T_cond:
-            T_cond = np.nan
-            T_evap = np.nan
-    else:
-        if T_evap_arr.size == 0:
-            pass  # empty, nothing to mark
-        else:
-            infeasible_T = np.where(T_evap <= T_cond,1,0)
-            T_cond[infeasible_T==1] = np.nan
-            T_evap[infeasible_T==1] = np.nan
-
-    # Mixture cycles: pinch analysis along both heat exchangers, unless
-    # inputs['p_evap_design'] / inputs['p_cond_design'] [bar] fix a pressure.
-    cycle = _mixture_cycle(inputs)
-    if cycle is not None:
+    if np.size(T_WW_in) == 0 or np.size(T_CW_in) == 0:
+        raise ValueError(f"Empty temperature array: T_WW_in has {np.size(T_WW_in)} elements, "
+                         f"T_CW_in has {np.size(T_CW_in)}.")
+    if _mixture_cycle(inputs) is not None:
         design = mixture_design(T_WW_in,T_CW_in,del_T_WW,del_T_CW,inputs)
         return design['T_evap'],design['T_cond'],design['p_evap'],design['p_cond']
-    p_evap = pure_fluid_saturation_pressure(T_evap,inputs)
-    p_cond = pure_fluid_saturation_pressure(T_cond,inputs)
 
-    return T_evap,T_cond,p_evap,p_cond
+    # Not rounded: rounding to 0.1 K makes the LCOE a staircase in the drops.
+    T_evap = np.asarray(T_WW_in - del_T_WW - inputs['T_pinch_WW'],dtype=float)
+    T_cond = np.asarray(T_CW_in + del_T_CW + inputs['T_pinch_CW'],dtype=float)
+    infeasible = T_evap <= T_cond
+    T_evap = np.where(infeasible,np.nan,T_evap)[()]
+    T_cond = np.where(infeasible,np.nan,T_cond)[()]
+    return T_evap,T_cond,pure_fluid_saturation_pressure(T_evap,inputs),pure_fluid_saturation_pressure(T_cond,inputs)
 
 def enthalpies_entropies(p_evap,p_cond,inputs,T_evap=None,T_cond=None):
     """
@@ -287,8 +248,8 @@ def enthalpies_entropies(p_evap,p_cond,inputs,T_evap=None,T_cond=None):
         enthalpies = mixture_enthalpies(states, mixture_cycle_type(cycle))
 
     elif 'hybrid' in cycle_name:
-        # Rankine hybrid: the primary loop states of a closed Rankine; the
-        # tag lets secondary_power_factor add the flash-steam turbine.
+        # Rankine hybrid: the closed-loop states; the tag adds the flash
+        # stage of otex.plant.flash.
         enthalpies = {
             'h_1': states['h_1'],
             'h_2': states['h_2'],

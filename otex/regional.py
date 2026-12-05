@@ -386,6 +386,7 @@ Examples:
   otex-regional Jamaica --cycle kalina --cost high_cost
   otex-regional Jamaica --data-source HYCOM --year 2020
   otex-regional Hawaii --cycle rankine_closed --fluid r134a
+  otex-regional Jamaica --installation onshore
         ''',
     )
 
@@ -407,6 +408,8 @@ Examples:
     parser.add_argument('--fluid', choices=['ammonia', 'r134a', 'r245fa', 'propane', 'isobutane'],
                         default='ammonia',
                         help='Working fluid (default: ammonia)')
+    parser.add_argument('--installation', choices=['offshore', 'onshore'], default='offshore',
+                        help='Floating plant offshore, or a plant on the coast (default: offshore)')
     parser.add_argument('--data-source', '-d', choices=['CMEMS', 'HYCOM'], default='CMEMS',
                         help='Oceanographic data source (default: CMEMS)')
     parser.add_argument('--no-coolprop', action='store_true',
@@ -448,6 +451,7 @@ Examples:
     print(f'Years: {year_label}')
     print(f'Cycle: {args.cycle}')
     print(f'Fluid: {args.fluid}')
+    print(f'Installation: {args.installation}')
     print(f'Cost level: {args.cost}')
     print(f'Data source: {args.data_source}')
     print(f'CoolProp: {not args.no_coolprop}')
@@ -466,6 +470,7 @@ Examples:
         cycle_type=args.cycle,
         fluid_type=args.fluid,
         use_coolprop=not args.no_coolprop,
+        installation_type=args.installation,
         output_dir=args.output_dir,
         data_source=args.data_source,
         climate_scenario=args.climate_scenario,

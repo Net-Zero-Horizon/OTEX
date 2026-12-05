@@ -120,6 +120,13 @@ class TestHYCOMModule:
         from otex.data.hycom import get_nearest_hycom_depth
         assert get_nearest_hycom_depth(1062.0) == 1000.0
 
+    def test_hycom_levels_around_the_inlets(self):
+        """The levels on both sides of an inlet, or the one level at it."""
+        from otex.data.hycom import hycom_levels_around
+        assert hycom_levels_around(21.6) == [20.0, 25.0]
+        assert hycom_levels_around(1062.4) == [1000.0, 1250.0]
+        assert hycom_levels_around(1000.0) == [1000.0]
+
     def test_get_nearest_hycom_depth_exact(self):
         """A HYCOM depth maps to itself."""
         from otex.data.hycom import get_nearest_hycom_depth
@@ -196,6 +203,35 @@ class TestMultiYearHelpers:
         assert list(grouped.keys()) == [2020, 2021, 2022]
         assert len(grouped[2020]) == 2
         assert len(grouped[2021]) == 1
+
+
+class TestCmemsCleaning:
+    """Temperature at the inlet depth and spike removal of the CMEMS data."""
+
+    def test_temperature_between_levels(self):
+        """Linear in depth between the levels on both sides, or the one with data."""
+        from otex.data.cmems import _at_depth
+        levels = np.array([763.33, 902.34, 1062.44])
+        T = np.ma.masked_array(np.array([[[6.0, 6.0]], [[5.0, 5.0]], [[4.0, 4.0]]]).reshape(1, 3, 1, 2),
+                               mask=[[[[False, False]], [[False, False]], [[False, True]]]])
+        weight = (1000.0 - 902.34) / (1062.44 - 902.34)
+        np.testing.assert_allclose(_at_depth(levels, T, 1000.0), [[[5.0 - weight, 5.0]]])
+        np.testing.assert_allclose(_at_depth(levels, T, 1062.4), [[[4.0, np.nan]]])
+        with pytest.raises(ValueError, match='both sides'):
+            _at_depth(levels[:2], T[:, :2], 1000.0)
+
+    def test_spikes_go_and_seasons_stay(self):
+        """A 5 K spike is removed; the seasonal extremes are kept."""
+        import pandas as pd
+        from otex.data.cmems import _remove_spikes
+        days = np.arange(365)
+        T = 26.5 + 2.5 * np.sin(2 * np.pi * days / 365) + 0.1 * np.random.default_rng(0).standard_normal(365)
+        T[120] += 5.0
+        clean = _remove_spikes(pd.DataFrame({'site': T}, index=pd.date_range('2020-01-01', periods=365)))
+        assert np.isnan(clean['site'].iloc[120])
+        seasonal = np.delete(T, 120)
+        assert clean['site'].max() == seasonal.max() and clean['site'].min() == seasonal.min()
+        assert clean['site'].isna().mean() < 0.02
 
 
 class TestMultiYearDataProcessing:
@@ -297,6 +333,7 @@ class TestMultiYearDataProcessing:
 
         sites_df = self._make_sites_df(lats, lons)
         inputs = parameters_and_constants(year_start=2020, year_end=2022)
+        inputs['length_WW_inlet'], inputs['length_CW_inlet'] = 20.0, 1000.0
 
         T_profiles, T_design, coords, ids, ts, inputs_out, nan_cols = data_processing(
             files, sites_df, inputs, 'TestRegion', str(tmp_path) + '/', 'WW'
@@ -332,6 +369,7 @@ class TestMultiYearDataProcessing:
 
         sites_df = self._make_sites_df(lats, lons)
         inputs = parameters_and_constants(year_start=2020, year_end=2020)
+        inputs['length_WW_inlet'], inputs['length_CW_inlet'] = 20.0, 1000.0
 
         data_processing(
             [str(p)], sites_df, inputs, 'TestRegion', str(tmp_path) + '/', 'WW'
@@ -361,9 +399,11 @@ class TestMultiYearDataProcessing:
             ds.variables['thetao'][:, 0, 1, 1] = -30000.0
 
         inputs = parameters_and_constants(year_start=2020, year_end=2020)
+
+        inputs['length_WW_inlet'], inputs['length_CW_inlet'] = 20.0, 1000.0
         out_dir = str(tmp_path) + '/'
         fresh = data_processing([str(cw)], sites_df, inputs, 'TestRegion', out_dir, 'CW')
-        cached = load_temperatures(str(tmp_path / 'T_1000m_2020_TestRegion.h5'), inputs)
+        cached = load_temperatures(str(tmp_path / 'T_1000.0m_2020_TestRegion.h5'), inputs)
         for cw_out in (fresh, cached):
             np.testing.assert_array_equal(cw_out[-1], [1, 3])
             for h5 in tmp_path.glob('T_20m_*.h5'):
@@ -399,6 +439,7 @@ class TestMultiYearDataProcessing:
             lons=np.array([-80.0, -79.5]),
         )
         inputs = parameters_and_constants(year_start=2020, year_end=2021)
+        inputs['length_WW_inlet'], inputs['length_CW_inlet'] = 20.0, 1000.0
 
         with pytest.raises(ValueError, match="do not match"):
             data_processing(
@@ -538,7 +579,7 @@ class TestRegionalPipelineE2E:
     """
 
     def _make_synthetic_netcdfs(self, tmp_path, region_name, years,
-                                  lats, lons, ww_depth=20.0, cw_depth=1062.0):
+                                  lats, lons, ww_depth=21.5988, cw_depth=1062.4402):
         """Write paired WW + CW NetCDFs for each year. Returns the path list."""
         import netCDF4
         import datetime
@@ -552,7 +593,7 @@ class TestRegionalPipelineE2E:
                 t_origin = datetime.datetime(1950, 1, 1)
                 t_year = datetime.datetime(year, 1, 1)
                 hours_offset = (t_year - t_origin).total_seconds() / 3600.0
-                n_days = 60   # long enough for the rolling-quantile outlier check
+                n_days = 60   # longer than the window of the spike filter
                 time_vals = hours_offset + np.arange(n_days) * 24.0
                 # Warm water near 28 degC, cold near 5 degC, with 30-day swings of 0.5 and 0.2 K.
                 if depth < 100:   # warm water

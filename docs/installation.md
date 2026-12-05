@@ -228,8 +228,8 @@ Downloaded data is cached locally in the `Data_Results/` directory. Both CMEMS a
 Data_Results/
 ├── Jamaica/
 │   ├── Jamaica_rankine_closed_ammonia_offshore_2020_50.0_MW_low_cost/
-│   │   ├── T_21m_2020_Jamaica.h5        # Warm water temperatures
-│   │   ├── T_1062m_2020_Jamaica.h5      # Cold water temperatures
+│   │   ├── T_22.0m_2020_Jamaica.h5      # Warm water temperatures at the inlet depth
+│   │   ├── T_1062.0m_2020_Jamaica.h5    # Cold water temperatures at the inlet depth
 │   │   └── OTEC_sites_Jamaica_*.csv     # Results
 │   └── T_*m_2020_Jamaica_*.nc           # Raw NetCDF downloads
 ├── Philippines/

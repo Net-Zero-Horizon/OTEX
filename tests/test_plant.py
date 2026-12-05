@@ -557,7 +557,7 @@ class TestOffDesignRegulation:
         assert np.any(warm)
         assert np.all(together['m_WW'][warm] < np.broadcast_to(plant['m_WW_nom'], T_WW.shape)[warm])
 
-    @pytest.mark.parametrize('cycle_type', ['kalina', 'uehara', 'rankine_closed'])
+    @pytest.mark.parametrize('cycle_type', ['kalina', 'uehara', 'rankine_closed', 'rankine_hybrid'])
     def test_colder_warm_water_gives_less_power(self, cycle_type):
         T_WW = self.T_WW_DESIGN + np.linspace(-4.0, 0.0, 9)[:, None]
         T_CW = np.tile(self.T_CW_DESIGN, (9, 1))
@@ -585,19 +585,23 @@ class TestOffDesignRegulation:
         _, _, running = self._operate(cycle_type, np.tile(self.T_WW_DESIGN, (4, 1)), T_CW)
         assert np.all(op['LCOE'] > running['LCOE'])
 
-    def test_hybrid_runs_its_flash_turbine_off_design(self):
-        """Off-design operation includes the hybrid's flash steam turbine, as sizing does."""
+    def test_hybrid_runs_its_flash_stage_off_design(self):
+        """The hybrid's closed loop runs as the closed cycle's; its flash stage
+        adds its turbine and vacuum system, and passes at most its design steam."""
+        from otex.core.cycles import RankineHybridCycle
         T_WW, T_CW = self._random_year()
-        inputs, _, hybrid = self._operate('rankine_hybrid', T_WW, T_CW)
+        inputs, plant, hybrid = self._operate('rankine_hybrid', T_WW, T_CW)
         _, _, closed = self._operate('rankine_closed', T_WW, T_CW)
         np.testing.assert_allclose(hybrid['p_gross'], closed['p_gross'], rtol=1e-12)
+        assert np.all(hybrid['p_flash'] < 0)
+        assert np.all(hybrid['m_steam'] <= plant['m_steam_nom'] * (1 + 1e-12))
         assert np.all(hybrid['p_net'] < closed['p_net'])
-        boost = inputs['hybrid_secondary_boost']
+        pumps = hybrid['p_pump_NH3'] + hybrid['p_pump_WW'] + hybrid['p_pump_CW']
+        np.testing.assert_allclose(hybrid['p_pump_total'] - pumps,
+                                   -RankineHybridCycle.vacuum_pump_factor * hybrid['p_flash'], rtol=1e-12)
         turbines = inputs['eff_turb_el'] * inputs['eff_turb_mech']
-        extra = hybrid['p_net'] - closed['p_net']
-        expected = (boost * hybrid['p_gross'] * turbines
-                    + (hybrid['p_pump_total'] - closed['p_pump_total'])) * inputs['eff_trans']
-        np.testing.assert_allclose(extra, expected, rtol=1e-9)
+        expected = ((hybrid['p_gross'] + hybrid['p_flash']) * turbines + hybrid['p_pump_total']) * inputs['eff_trans']
+        np.testing.assert_allclose(hybrid['p_net'], expected, rtol=1e-12)
 
     def test_pressure_regulation_follows_the_working_fluid(self):
         """Off-design pressures come from the plant's working fluid."""
@@ -619,6 +623,44 @@ class TestOffDesignRegulation:
 
 
 class TestOffDesignAnalysis:
+
+    def test_each_site_keeps_its_cheapest_candidate(self):
+        """Values per site come from the site's candidate, shared values follow the choice."""
+        from otex.plant.off_design_analysis import _per_site
+        candidates = [{'LCOE': np.array([3.0, 1.0]), 'p_net': np.array([[1.0, 2.0], [3.0, 4.0]]),
+                       'T_evap_nom': np.float64(20.0)},
+                      {'LCOE': np.array([2.0, 5.0]), 'p_net': np.array([[5.0, 6.0], [7.0, 8.0]]),
+                       'T_evap_nom': np.float64(21.0)}]
+        chosen = _per_site(candidates, np.array([1, 0]))
+        np.testing.assert_array_equal(chosen['LCOE'], [2.0, 1.0])
+        np.testing.assert_array_equal(chosen['p_net'], [[5.0, 2.0], [7.0, 4.0]])
+        np.testing.assert_array_equal(chosen['T_evap_nom'], [21.0, 20.0])
+        assert _per_site(candidates, np.array([1, 1]))['T_evap_nom'] == 21.0
+
+    def test_time_series_file_keeps_the_values(self, tmp_path):
+        """The HDF5 file holds the plant's values unrounded, the series indexed by time."""
+        import pandas as pd
+        from otex.config import parameters_and_constants
+        from otex.plant.off_design_analysis import off_design_analysis
+
+        inputs = parameters_and_constants(p_gross=-20000)
+        inputs['dist_shore'] = np.array([[15.0, 30.0]])
+        inputs['date_start'] = '2020-01-01 00:00:00'
+        inputs['del_T_for_looping'] = [30, 30, 40, 40, 10, 10]
+        timestamp = pd.date_range('2020-01-01', periods=48, freq='h')
+        hours = np.arange(48)[:, None]
+        T_WW = np.array([26.5, 27.5]) + np.sin(hours / 5.0)
+        T_CW = np.array([4.8, 5.2]) + 0.2 * np.cos(hours / 3.0)
+        plants, _ = off_design_analysis(np.median(T_WW, axis=0)[None], np.median(T_CW, axis=0)[None],
+                                        T_WW, T_CW, inputs, np.array([[-77.5, 18.0], [-76.9, 17.5]]),
+                                        timestamp, 'Test', str(tmp_path) + '/')
+        (path,) = tmp_path.glob('Time_series_data_*.h5')
+        p_net = pd.read_hdf(path, key='p_net')
+        np.testing.assert_array_equal(p_net.to_numpy(), plants['p_net'])
+        assert p_net.index.equals(timestamp)
+        assert list(p_net.columns) == ['-77.5_18.0', '-76.9_17.5']
+        np.testing.assert_array_equal(pd.read_hdf(path, key='eff_net_nom').to_numpy().ravel(),
+                                      np.ravel(plants['eff_net_nom']))
 
     @pytest.mark.parametrize('sites', [np.array([28.0, 25.0]), np.array(27.0)])
     def test_on_design_picks_the_lowest_lcoe(self, sites):
